@@ -2,17 +2,102 @@ from dataclasses import dataclass
 from typing import Any
 
 from allauth.account.adapter import DefaultAccountAdapter
-from allauth.account.utils import user_display
+from allauth.account.models import EmailAddress
+from allauth.account.utils import filter_users_by_email, user_display, user_email
 from allauth.core import context
+from allauth.core.exceptions import ImmediateHttpResponse
 from allauth.headless.adapter import DefaultHeadlessAdapter
+from allauth.socialaccount.adapter import DefaultSocialAccountAdapter
+from allauth.socialaccount.helpers import render_authentication_error
+from allauth.socialaccount.models import SocialAccount
+from allauth.socialaccount.providers.base import AuthError, AuthProcess
+from django.core.exceptions import PermissionDenied
 
 from config.email import get_request_from_email
-from config.email_verification import user_has_verified_email
+from config.email_verification import (
+    provider_verified_emails,
+    user_has_verified_email,
+)
 
 
 class AccountAdapter(DefaultAccountAdapter):
     def get_from_email(self) -> str:
         return get_request_from_email(context.request)
+
+
+class SocialAccountAdapter(DefaultSocialAccountAdapter):
+    """Lets a social sign-in create or reach an account only through an address
+    the provider itself reported as verified.
+
+    A social account linked to a local account under an unproven address stays
+    linked after the address is later proven by its real owner, so no account
+    may be created, and no existing one joined, on such an address.
+    """
+
+    error_messages = {
+        **DefaultSocialAccountAdapter.error_messages,
+        "provider_email_unverified": (
+            "Your %s account has no verified email address. Verify your email"
+            " with %s, or sign up with your email address instead."
+        ),
+    }
+
+    def pre_social_login(self, request, sociallogin):
+        process = sociallogin.state.get("process")
+        if sociallogin.is_existing or process in {
+            AuthProcess.CONNECT,
+            AuthProcess.REDIRECT,
+        }:
+            return
+        # A signup: keep only what the provider vouched for, so the new account
+        # never stores a claim on an address its owner did not prove.
+        verified = [a for a in sociallogin.email_addresses if a.verified]
+        if not verified:
+            self._refuse_unverified_signup(request, sociallogin)
+        sociallogin.email_addresses = verified
+        current = (user_email(sociallogin.user) or "").lower()
+        if current not in provider_verified_emails(sociallogin):
+            user_email(sociallogin.user, verified[0].email)
+
+    def can_authenticate_by_email(self, login, email):
+        if not super().can_authenticate_by_email(login, email):
+            return False
+        # allauth also matches accounts holding only an unverified claim on the
+        # address and wipes their password before joining them. A social
+        # account linked to such an account would survive that, so those
+        # accounts are never joined.
+        unproven = [
+            user
+            for user in filter_users_by_email(email, prefer_verified=True)
+            if not EmailAddress.objects.filter(
+                user=user, email__iexact=email, verified=True
+            ).exists()
+        ]
+        return not SocialAccount.objects.filter(user__in=unproven).exists()
+
+    def save_user(self, request, sociallogin, form=None):
+        if form is not None:
+            typed = (form.cleaned_data.get("email") or "").strip().lower()
+            if typed not in provider_verified_emails(sociallogin):
+                raise PermissionDenied
+        return super().save_user(request, sociallogin, form=form)
+
+    def _refuse_unverified_signup(self, request, sociallogin):
+        provider = sociallogin.provider
+        error = self.validation_error(
+            "provider_email_unverified", provider.name, provider.name
+        )
+        # Headless callers (the redirect flow and the provider-token endpoint)
+        # turn a ValidationError into their own error response.
+        if sociallogin.is_headless or hasattr(
+            getattr(request, "allauth", None), "headless"
+        ):
+            raise error
+        raise ImmediateHttpResponse(
+            render_authentication_error(
+                request, provider, error=AuthError.DENIED, exception=error
+            )
+        )
 
 
 @dataclass

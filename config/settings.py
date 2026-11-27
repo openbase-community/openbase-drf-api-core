@@ -544,7 +544,12 @@ SOCIALACCOUNT_EMAIL_REQUIRED = True
 # Mobile apps start provider logins by opening /accounts/<provider>/login/
 # in a browser session; allow GET so no interstitial form is required.
 SOCIALACCOUNT_LOGIN_ON_GET = True
-SOCIALACCOUNT_EMAIL_VERIFICATION = "none"
+SOCIALACCOUNT_ADAPTER = "config.allauth_adapter.SocialAccountAdapter"
+# A provider-verified address is marked verified by `users.signals` before
+# allauth checks it, so those sign-ins never see a verification step. A social
+# login that still has no verified address gets allauth's regular email
+# verification rather than a session that every API call rejects.
+SOCIALACCOUNT_EMAIL_VERIFICATION = ACCOUNT_EMAIL_VERIFICATION
 SOCIALACCOUNT_EMAIL_AUTHENTICATION = True
 SOCIALACCOUNT_EMAIL_AUTHENTICATION_AUTO_CONNECT = True
 SOCIALACCOUNT_PROVIDERS = {
