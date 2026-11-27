@@ -4,31 +4,32 @@ from allauth.socialaccount.signals import (
     social_account_updated,
 )
 
-from config.email_verification import ensure_user_email_verified
+from config.email_verification import (
+    ensure_user_email_verified,
+    social_login_proves_user_email,
+)
 
 
 def _verify_social_login_email(sociallogin) -> None:
-    """Treat any social-provider login as an already-verified email address.
+    """Mark the user's email verified when the social provider vouched for it.
 
-    ``SOCIALACCOUNT_EMAIL_VERIFICATION = "none"`` means allauth never sends a
-    confirmation email for social logins, so it also never flips the user's
-    ``EmailAddress.verified`` flag on its own. That is fine when the provider
-    hands us a ``verified=True`` address, but there are code paths where it does
-    not:
+    allauth does not always flip ``EmailAddress.verified`` on its own for a
+    provider-verified sign-in, notably on email-authentication auto-connect,
+    where the social login is attached to a pre-existing local account whose
+    ``EmailAddress`` is still unverified. Without this the user would be sent
+    through email verification, or held behind ``RequireVerifiedEmailMiddleware``
+    (a 403 ``email_not_verified``), for an address the provider already proved.
 
-    * email-authentication auto-connect, where the social login is attached to a
-      pre-existing local account whose ``EmailAddress`` is still unverified, and
-    * providers that return an unverified ``email_verified`` claim.
-
-    In those cases the user is left with ``verified=False`` and gets trapped
-    behind ``RequireVerifiedEmailMiddleware`` (a 403 ``email_not_verified``)
-    with no way to ever receive a verification email. Trusted social providers
-    authenticate the email out of band, so we mark it verified here, covering
-    every allauth entry point (signup, connect, auto-connect, and repeat login).
+    Only the provider's own assertion counts: the address must be the exact one
+    the user is stored under and the provider must have reported it as
+    verified. Anything else (an unverified provider address, an address typed
+    into the signup form, a different address than the account's) stays
+    unverified and goes through allauth's normal email verification.
     """
     if sociallogin is None:
         return
-    ensure_user_email_verified(sociallogin.user)
+    if social_login_proves_user_email(sociallogin):
+        ensure_user_email_verified(sociallogin.user)
 
 
 def _on_user_signed_up(sender, request, user, **kwargs) -> None:
@@ -42,8 +43,8 @@ def _on_social_account_added(sender, request, sociallogin, **kwargs) -> None:
 
 
 def _on_social_account_updated(sender, request, sociallogin, **kwargs) -> None:
-    # Fires on subsequent logins when provider data refreshes; this auto-heals
-    # accounts that were created before this safeguard existed.
+    # Fires on subsequent logins when provider data refreshes; this heals
+    # provider-verified accounts created before this safeguard existed.
     _verify_social_login_email(sociallogin)
 
 

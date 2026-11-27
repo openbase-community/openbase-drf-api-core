@@ -32,6 +32,7 @@ from appstoreserverlibrary.signed_data_verifier import (
 )
 from django.conf import settings
 from django.db import transaction
+from django.db.models import F
 from django.http import JsonResponse
 from django.utils import timezone
 from drf_spectacular.utils import OpenApiTypes, extend_schema
@@ -138,17 +139,16 @@ class AddValueView(generics.CreateAPIView):
         amount = serializer.validated_data["amount"]  # type: ignore
         account = request.user.get_account()
         try:
-            _ = stripe.PaymentIntent.create(
+            intent = stripe.PaymentIntent.create(
                 amount=int(amount * 100),
                 currency="usd",
                 payment_method=payment_method_id,
                 confirm=True,
                 customer=account.customer_id,
                 automatic_payment_methods={"enabled": True, "allow_redirects": "never"},
+                # One key per request: a retried Stripe call cannot charge twice.
+                idempotency_key=f"add-value-{uuid4()}",
             )
-            account.balance += amount
-            account.save()
-            return JsonResponse({"success": True})
         except stripe.error.CardError as e:
             logger.exception(
                 "Payment failed",
@@ -171,6 +171,52 @@ class AddValueView(generics.CreateAPIView):
                 {"error": "Payment could not be processed. Please try again."},
                 status=502,
             )
+
+        # A confirmed intent is not a paid one: it can stop at `requires_action`
+        # (3-D Secure) or `processing` without raising. Only money that has
+        # actually moved is credited.
+        if intent.status != "succeeded":
+            return self._payment_not_completed(request, intent, amount)
+
+        Account.objects.filter(pk=account.pk).update(balance=F("balance") + amount)
+        return JsonResponse({"success": True})
+
+    def _payment_not_completed(self, request, intent, amount):
+        # Nothing here can finish the payment later and nothing would credit it
+        # if it did, so the intent is cancelled rather than left open.
+        try:
+            stripe.PaymentIntent.cancel(intent.id)
+        except stripe.error.StripeError as e:
+            # Not cancellable (typically `processing`): the charge may still
+            # settle, so this needs reconciling by hand.
+            logger.exception(
+                "Unpaid add-value payment intent could not be cancelled",
+                user_id=request.user.id,
+                amount=amount,
+                payment_intent_id=intent.id,
+                payment_intent_status=intent.status,
+                error=str(e),
+            )
+            message = (
+                "Your payment has not completed, so no balance was added. "
+                "Please contact support if you are charged."
+            )
+        else:
+            logger.warning(
+                "Add-value payment did not succeed",
+                user_id=request.user.id,
+                amount=amount,
+                payment_intent_id=intent.id,
+                payment_intent_status=intent.status,
+            )
+            message = (
+                "Your payment was not completed and you were not charged. This "
+                "payment method may need extra verification that is not "
+                "supported here; please try another one."
+            )
+        return JsonResponse(
+            {"error": message, "code": "payment_not_completed"}, status=402
+        )
 
 
 class AddValueHistoryView(generics.ListAPIView):
