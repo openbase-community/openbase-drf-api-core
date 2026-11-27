@@ -1,9 +1,9 @@
-"""Preview or (re)send the password-retirement notice.
+"""Preview or send the password-retirement notice.
 
-The ``users.0003`` migration sends it once per deployment; this command is for
-checking who would receive it beforehand (the default, a dry run) and for
-sending it again after a failure or on a deployment that skipped the
-migration's send.
+Nothing sends this notice automatically: no migration or deploy step mails
+accounts. Run without arguments to check who would receive it (a dry run), and
+with ``--send`` to mail them. ``--send`` mails every matching account each time
+it runs, so do not use it on a deployment whose accounts were already told.
 """
 
 import json

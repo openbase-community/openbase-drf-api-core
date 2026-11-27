@@ -1,13 +1,13 @@
-import importlib
 import json
 from io import StringIO
 
 import pytest
-from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.contrib.sites.models import Site
 from django.core.mail.backends.locmem import EmailBackend as LocmemBackend
 from django.core.management import call_command
+from django.db import connection
+from django.db.migrations.loader import MigrationLoader
 
 from sites.models import SiteAttributes
 from users.password_retirement import (
@@ -17,8 +17,6 @@ from users.password_retirement import (
 )
 
 pytestmark = pytest.mark.django_db
-
-migration = importlib.import_module("users.migrations.0003_password_retirement_notice")
 
 
 @pytest.fixture(autouse=True)
@@ -157,36 +155,17 @@ def test_a_failed_address_is_logged_and_the_rest_still_go_out(settings, mailoutb
     assert [message.to[0] for message in mailoutbox] == ["fine@resend.dev"]
 
 
-def test_migration_sends_on_a_deployed_passwordless_server(settings, mailoutbox):
-    settings.DEBUG = False
-    settings.PASSWORD_RETIREMENT_NOTICE_SKIP = False
-    settings.PASSWORD_AUTH_ENABLED = False
-    _user("deployed@resend.dev")
+def test_no_migration_sends_the_notice():
+    """A deploy must never mail accounts: the notice goes out only when someone
+    runs the command with --send."""
+    loader = MigrationLoader(connection)
+    senders = [
+        (app_label, name)
+        for app_label, name in loader.disk_migrations
+        if "password_retirement" in name
+    ]
 
-    migration.send_notices(apps, None)
-
-    assert [message.to[0] for message in mailoutbox] == ["deployed@resend.dev"]
-
-
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {"DEBUG": True},
-        {"PASSWORD_RETIREMENT_NOTICE_SKIP": True},
-        {"PASSWORD_AUTH_ENABLED": True},
-    ],
-)
-def test_migration_stays_quiet_when_told_to(settings, mailoutbox, overrides):
-    settings.DEBUG = False
-    settings.PASSWORD_RETIREMENT_NOTICE_SKIP = False
-    settings.PASSWORD_AUTH_ENABLED = False
-    for name, value in overrides.items():
-        setattr(settings, name, value)
-    _user("quiet@resend.dev")
-
-    migration.send_notices(apps, None)
-
-    assert mailoutbox == []
+    assert senders == []
 
 
 def test_command_defaults_to_a_dry_run(mailoutbox):

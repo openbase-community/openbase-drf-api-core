@@ -79,7 +79,7 @@ Password sign-in is retired. Accounts sign in with an emailed one-time code (`AC
 
 `PASSWORD_AUTH_ENABLED=1` restores the previous behaviour (password logins accepted, email-and-password signup, no guard middleware) without a data change, for a rollback or a local setup that still relies on `ensure_dev_superuser`'s `DEV_SUPERUSER_PASSWORD`.
 
-The `users.0003_password_retirement_notice` data migration mails every active account that still has a usable password once, on the deploy that ships the change. It sends nothing with `DJANGO_DEBUG=1`, with `PASSWORD_RETIREMENT_NOTICE_SKIP=1` (for a deployment whose database is a copy of another's), or while `PASSWORD_AUTH_ENABLED=1`. The wording is configured by `PASSWORD_RETIREMENT_NOTICE_BRAND`, `PASSWORD_RETIREMENT_NOTICE_LOGIN_URL` and `PASSWORD_RETIREMENT_NOTICE_SUPPORT_EMAIL` (Openbase defaults). Preview who would receive it with `manage.py password_retirement_notice` (a dry run that prints counts) and re-send with `--send`.
+No migration or deploy step mails accounts about the change. A deployment that wants to tell its accounts runs `manage.py password_retirement_notice`: without arguments it is a dry run that prints how many active accounts still have a usable password, and `--send` mails each of them. `--send` mails every matching account each time it runs, so do not use it where the accounts were already told. The wording is configured by `PASSWORD_RETIREMENT_NOTICE_BRAND`, `PASSWORD_RETIREMENT_NOTICE_LOGIN_URL` and `PASSWORD_RETIREMENT_NOTICE_SUPPORT_EMAIL` (Openbase defaults).
 
 ## Field-test accounts
 

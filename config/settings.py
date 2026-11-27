@@ -478,10 +478,10 @@ else:
         "config.middlewares.PasswordAuthRetiredMiddleware",
     )
 
-# The one-time notice the users.0003 data migration (and the
-# password_retirement_notice command) mails to every account that still signed
-# in with a password. The defaults name the Openbase deployment; another
-# deployment of api-core sets its own.
+# The one-time notice the password_retirement_notice command mails to every
+# account that still signed in with a password. Nothing sends it on deploy. The
+# defaults name the Openbase deployment; another deployment of api-core sets
+# its own.
 PASSWORD_RETIREMENT_NOTICE_BRAND = os.environ.get(
     "PASSWORD_RETIREMENT_NOTICE_BRAND", "Openbase"
 )
@@ -490,11 +490,6 @@ PASSWORD_RETIREMENT_NOTICE_LOGIN_URL = os.environ.get(
 )
 PASSWORD_RETIREMENT_NOTICE_SUPPORT_EMAIL = os.environ.get(
     "PASSWORD_RETIREMENT_NOTICE_SUPPORT_EMAIL", "team@openbase.cloud"
-)
-# Set to 1 on a deployment whose database holds accounts that must not be
-# mailed (a QA copy of production, for example). DEBUG deployments never send.
-PASSWORD_RETIREMENT_NOTICE_SKIP = (
-    os.environ.get("PASSWORD_RETIREMENT_NOTICE_SKIP", "0") == "1"
 )
 
 # AllAuth settings

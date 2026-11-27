@@ -1,10 +1,9 @@
 """The one-time notice to accounts that signed in with a password.
 
-Shared by the ``users.0003_password_retirement_notice`` data migration, which
-sends it once when the passwordless release is deployed, and by the
-``password_retirement_notice`` management command, which previews or re-sends
-it. Both pass the model they have (the migration its historical model), so the
-selection reads raw fields and never calls methods on ``User``.
+Sent only by the ``password_retirement_notice`` management command, which
+previews the recipients by default and mails them with ``--send``. No migration
+or deploy step sends it. The selection reads raw fields and never calls methods
+on ``User``.
 """
 
 from __future__ import annotations
@@ -113,7 +112,7 @@ def send_password_retirement_notices(
     user_model, *, dry_run: bool = False
 ) -> NoticeResult:
     """Mail every recipient once; a failed address is logged and skipped so one
-    bounce cannot hold up the deploy that runs the migration."""
+    bounce cannot stop the rest of the run."""
     recipients = password_retirement_recipients(user_model)
     result = NoticeResult(recipients=len(recipients), dry_run=dry_run)
     if dry_run:
