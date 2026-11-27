@@ -35,9 +35,10 @@ ENV PATH="/app/.venv/bin:${PATH}"
 # Install requirements
 RUN apt-get update && apt-get install -y bash ffmpeg curl postgresql-client git awscli
 
-# Keeps uv's download cache out of the image layers. Set after the apt layer
-# so that layer keeps its cache key.
-ENV UV_NO_CACHE=1
+# Keeps uv's download cache out of the image layers. A build argument, not
+# ENV, so it applies to the RUN steps below but not to the running containers.
+# Declared after the apt layer so that layer keeps its cache key.
+ARG UV_NO_CACHE=1
 
 # Creates the non-root runtime user with an explicit UID before the app is
 # copied in. Everything under /app is then written by that user, so no
@@ -67,110 +68,67 @@ RUN --mount=type=secret,id=gh_pat,uid=5678 \
 # slots gets its own Docker layer and mounts only its own requirement file, so
 # bumping one requirement rebuilds that slot and the ones after it, not the
 # slots before it. Requirements beyond the explicit slots are installed in the
-# final catch-all layer so they are never silently skipped.
+# final catch-all layer (`rest`) so they are never silently skipped. The install
+# logic lives in scripts/install_app_requirements.sh; only the mounts differ.
 RUN --mount=type=secret,id=gh_pat,uid=5678 \
     --mount=type=secret,id=openbase_platform_github_token,uid=5678 \
     --mount=type=secret,id=openbase_github_tokens_json,uid=5678 \
-    --mount=type=bind,from=app-requirement-slots,source=/slots/1.txt,target=/tmp/app-requirement.txt \
-    if [ -s /tmp/app-requirement.txt ]; then \
-        python /app/scripts/configure_github_auth.py configure && \
-        xargs -r uv pip install --python /app/.venv/bin/python < /tmp/app-requirement.txt && \
-        python /app/scripts/configure_github_auth.py cleanup; \
-    fi
+    --mount=type=bind,from=app-requirement-slots,source=/slots/1.txt,target=/tmp/app-requirements.txt \
+    sh /app/scripts/install_app_requirements.sh /tmp/app-requirements.txt
 
 RUN --mount=type=secret,id=gh_pat,uid=5678 \
     --mount=type=secret,id=openbase_platform_github_token,uid=5678 \
     --mount=type=secret,id=openbase_github_tokens_json,uid=5678 \
-    --mount=type=bind,from=app-requirement-slots,source=/slots/2.txt,target=/tmp/app-requirement.txt \
-    if [ -s /tmp/app-requirement.txt ]; then \
-        python /app/scripts/configure_github_auth.py configure && \
-        xargs -r uv pip install --python /app/.venv/bin/python < /tmp/app-requirement.txt && \
-        python /app/scripts/configure_github_auth.py cleanup; \
-    fi
+    --mount=type=bind,from=app-requirement-slots,source=/slots/2.txt,target=/tmp/app-requirements.txt \
+    sh /app/scripts/install_app_requirements.sh /tmp/app-requirements.txt
 
 RUN --mount=type=secret,id=gh_pat,uid=5678 \
     --mount=type=secret,id=openbase_platform_github_token,uid=5678 \
     --mount=type=secret,id=openbase_github_tokens_json,uid=5678 \
-    --mount=type=bind,from=app-requirement-slots,source=/slots/3.txt,target=/tmp/app-requirement.txt \
-    if [ -s /tmp/app-requirement.txt ]; then \
-        python /app/scripts/configure_github_auth.py configure && \
-        xargs -r uv pip install --python /app/.venv/bin/python < /tmp/app-requirement.txt && \
-        python /app/scripts/configure_github_auth.py cleanup; \
-    fi
+    --mount=type=bind,from=app-requirement-slots,source=/slots/3.txt,target=/tmp/app-requirements.txt \
+    sh /app/scripts/install_app_requirements.sh /tmp/app-requirements.txt
 
 RUN --mount=type=secret,id=gh_pat,uid=5678 \
     --mount=type=secret,id=openbase_platform_github_token,uid=5678 \
     --mount=type=secret,id=openbase_github_tokens_json,uid=5678 \
-    --mount=type=bind,from=app-requirement-slots,source=/slots/4.txt,target=/tmp/app-requirement.txt \
-    if [ -s /tmp/app-requirement.txt ]; then \
-        python /app/scripts/configure_github_auth.py configure && \
-        xargs -r uv pip install --python /app/.venv/bin/python < /tmp/app-requirement.txt && \
-        python /app/scripts/configure_github_auth.py cleanup; \
-    fi
+    --mount=type=bind,from=app-requirement-slots,source=/slots/4.txt,target=/tmp/app-requirements.txt \
+    sh /app/scripts/install_app_requirements.sh /tmp/app-requirements.txt
 
 RUN --mount=type=secret,id=gh_pat,uid=5678 \
     --mount=type=secret,id=openbase_platform_github_token,uid=5678 \
     --mount=type=secret,id=openbase_github_tokens_json,uid=5678 \
-    --mount=type=bind,from=app-requirement-slots,source=/slots/5.txt,target=/tmp/app-requirement.txt \
-    if [ -s /tmp/app-requirement.txt ]; then \
-        python /app/scripts/configure_github_auth.py configure && \
-        xargs -r uv pip install --python /app/.venv/bin/python < /tmp/app-requirement.txt && \
-        python /app/scripts/configure_github_auth.py cleanup; \
-    fi
+    --mount=type=bind,from=app-requirement-slots,source=/slots/5.txt,target=/tmp/app-requirements.txt \
+    sh /app/scripts/install_app_requirements.sh /tmp/app-requirements.txt
 
 RUN --mount=type=secret,id=gh_pat,uid=5678 \
     --mount=type=secret,id=openbase_platform_github_token,uid=5678 \
     --mount=type=secret,id=openbase_github_tokens_json,uid=5678 \
-    --mount=type=bind,from=app-requirement-slots,source=/slots/6.txt,target=/tmp/app-requirement.txt \
-    if [ -s /tmp/app-requirement.txt ]; then \
-        python /app/scripts/configure_github_auth.py configure && \
-        xargs -r uv pip install --python /app/.venv/bin/python < /tmp/app-requirement.txt && \
-        python /app/scripts/configure_github_auth.py cleanup; \
-    fi
+    --mount=type=bind,from=app-requirement-slots,source=/slots/6.txt,target=/tmp/app-requirements.txt \
+    sh /app/scripts/install_app_requirements.sh /tmp/app-requirements.txt
 
 RUN --mount=type=secret,id=gh_pat,uid=5678 \
     --mount=type=secret,id=openbase_platform_github_token,uid=5678 \
     --mount=type=secret,id=openbase_github_tokens_json,uid=5678 \
-    --mount=type=bind,from=app-requirement-slots,source=/slots/7.txt,target=/tmp/app-requirement.txt \
-    if [ -s /tmp/app-requirement.txt ]; then \
-        python /app/scripts/configure_github_auth.py configure && \
-        xargs -r uv pip install --python /app/.venv/bin/python < /tmp/app-requirement.txt && \
-        python /app/scripts/configure_github_auth.py cleanup; \
-    fi
+    --mount=type=bind,from=app-requirement-slots,source=/slots/7.txt,target=/tmp/app-requirements.txt \
+    sh /app/scripts/install_app_requirements.sh /tmp/app-requirements.txt
 
 RUN --mount=type=secret,id=gh_pat,uid=5678 \
     --mount=type=secret,id=openbase_platform_github_token,uid=5678 \
     --mount=type=secret,id=openbase_github_tokens_json,uid=5678 \
-    --mount=type=bind,from=app-requirement-slots,source=/slots/8.txt,target=/tmp/app-requirement.txt \
-    if [ -s /tmp/app-requirement.txt ]; then \
-        python /app/scripts/configure_github_auth.py configure && \
-        xargs -r uv pip install --python /app/.venv/bin/python < /tmp/app-requirement.txt && \
-        python /app/scripts/configure_github_auth.py cleanup; \
-    fi
+    --mount=type=bind,from=app-requirement-slots,source=/slots/8.txt,target=/tmp/app-requirements.txt \
+    sh /app/scripts/install_app_requirements.sh /tmp/app-requirements.txt
 
 RUN --mount=type=secret,id=gh_pat,uid=5678 \
     --mount=type=secret,id=openbase_platform_github_token,uid=5678 \
     --mount=type=secret,id=openbase_github_tokens_json,uid=5678 \
-    --mount=type=bind,from=app-requirement-slots,source=/slots/9.txt,target=/tmp/app-requirement.txt \
-    if [ -s /tmp/app-requirement.txt ]; then \
-        python /app/scripts/configure_github_auth.py configure && \
-        xargs -r uv pip install --python /app/.venv/bin/python < /tmp/app-requirement.txt && \
-        python /app/scripts/configure_github_auth.py cleanup; \
-    fi
+    --mount=type=bind,from=app-requirement-slots,source=/slots/9.txt,target=/tmp/app-requirements.txt \
+    sh /app/scripts/install_app_requirements.sh /tmp/app-requirements.txt
 
 RUN --mount=type=secret,id=gh_pat,uid=5678 \
     --mount=type=secret,id=openbase_platform_github_token,uid=5678 \
     --mount=type=secret,id=openbase_github_tokens_json,uid=5678 \
     --mount=type=bind,from=app-requirement-slots,source=/slots/rest.txt,target=/tmp/app-requirements.txt \
-    if [ -s /tmp/app-requirements.txt ]; then \
-        python /app/scripts/configure_github_auth.py configure && \
-        while IFS= read -r requirement; do \
-            if [ -n "${requirement}" ]; then \
-                uv pip install --python /app/.venv/bin/python "${requirement}" || exit 1; \
-            fi; \
-        done < /tmp/app-requirements.txt && \
-        python /app/scripts/configure_github_auth.py cleanup; \
-    fi
+    sh /app/scripts/install_app_requirements.sh /tmp/app-requirements.txt
 
 # The full, token-free requirements list, kept in the image for reference.
 # Copied last so it never invalidates an install layer.

@@ -7,6 +7,7 @@ import pytest
 from scripts.configure_github_auth import main
 
 DOCKERFILE = Path(__file__).parents[2] / "Dockerfile"
+INSTALL_SCRIPT = Path(__file__).parents[2] / "scripts" / "install_app_requirements.sh"
 INSTALL_LAYER_START = "RUN --mount=type=secret,id=gh_pat,uid=5678 \\\n"
 
 
@@ -24,12 +25,72 @@ def test_docker_install_layers_mount_configure_and_cleanup_owner_tokens():
     assert len(install_layers) == 11
     for install_layer in install_layers:
         assert "id=openbase_github_tokens_json" in install_layer
-        assert install_layer.index(
-            "configure_github_auth.py configure"
-        ) < install_layer.index("uv ")
-        assert install_layer.index("uv ") < install_layer.index(
-            "configure_github_auth.py cleanup"
+    # The base sync configures and cleans up GitHub auth inline...
+    sync_layer = install_layers[0]
+    assert sync_layer.index("configure_github_auth.py configure") < sync_layer.index(
+        "uv "
+    )
+    assert sync_layer.index("uv ") < sync_layer.index(
+        "configure_github_auth.py cleanup"
+    )
+    # ...and every app-requirement slot goes through the one install script,
+    # which removes the auth again on exit, including after a failed install.
+    for install_layer in install_layers[1:]:
+        assert (
+            "sh /app/scripts/install_app_requirements.sh /tmp/app-requirements.txt"
+            in (install_layer)
         )
+    script = INSTALL_SCRIPT.read_text(encoding="utf-8")
+    assert script.index("configure_github_auth.py configure") < script.index(
+        "trap 'python /app/scripts/configure_github_auth.py cleanup' EXIT"
+    )
+    assert script.index("trap ") < script.index("uv pip install")
+
+
+def test_install_script_passes_each_requirement_line_whole(tmp_path):
+    # PEP 508 direct references contain spaces; xargs used to split them.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls.txt"
+    for tool in ("python", "uv"):
+        stub = bin_dir / tool
+        stub.write_text(
+            f'#!/bin/sh\nfor arg in "$@"; do printf "%s|" "$arg"; done >> {calls}\necho >> {calls}\n',
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+    requirements = tmp_path / "requirements.txt"
+    requirements.write_text(
+        "mypkg @ git+https://github.com/o/r.git@abc\n\nother==1.0",  # no trailing newline
+        encoding="utf-8",
+    )
+
+    subprocess.run(  # noqa: S603 - runs the repo's own install script with test inputs
+        ["/bin/sh", str(INSTALL_SCRIPT), str(requirements)],
+        check=True,
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+    )
+
+    lines = calls.read_text(encoding="utf-8").splitlines()
+    assert lines == [
+        "/app/scripts/configure_github_auth.py|configure|",
+        "pip|install|--python|/app/.venv/bin/python|mypkg @ git+https://github.com/o/r.git@abc|",
+        "pip|install|--python|/app/.venv/bin/python|other==1.0|",
+        "/app/scripts/configure_github_auth.py|cleanup|",
+    ]
+
+
+def test_install_script_skips_an_empty_slot_without_touching_auth(tmp_path):
+    empty = tmp_path / "empty.txt"
+    empty.write_text("", encoding="utf-8")
+
+    result = subprocess.run(  # noqa: S603 - runs the repo's own install script with test inputs
+        ["/bin/sh", str(INSTALL_SCRIPT), str(empty)],
+        check=False,
+        env={"PATH": "/nonexistent"},
+    )
+
+    assert result.returncode == 0
 
 
 def test_docker_installs_run_as_the_runtime_user_without_a_recursive_chown():
