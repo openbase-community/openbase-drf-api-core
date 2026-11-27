@@ -42,7 +42,7 @@ def test_docker_install_layers_mount_configure_and_cleanup_owner_tokens():
         )
     script = INSTALL_SCRIPT.read_text(encoding="utf-8")
     assert script.index("configure_github_auth.py configure") < script.index(
-        "trap 'python /app/scripts/configure_github_auth.py cleanup' EXIT"
+        "trap cleanup_github_auth EXIT"
     )
     assert script.index("trap ") < script.index("uv pip install")
 
@@ -190,3 +190,75 @@ def test_rejects_invalid_secret_without_echoing_it(tmp_path, payload):
         main(["configure", "--secret-path", str(secret_path)])
 
     assert "super-secret-value" not in str(raised.value)
+
+
+def _stub_tools(tmp_path, *, python_body: str, uv_body: str) -> tuple[Path, Path]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls.txt"
+    for tool, body in (("python", python_body), ("uv", uv_body)):
+        stub = bin_dir / tool
+        stub.write_text(
+            f'#!/bin/sh\necho "{tool} $*" >> {calls}\n{body}\n', encoding="utf-8"
+        )
+        stub.chmod(0o755)
+    return bin_dir, calls
+
+
+def test_install_script_fails_the_build_when_cleanup_fails(tmp_path):
+    # A layer committed after a failed cleanup would keep the tokens.
+    bin_dir, _calls = _stub_tools(
+        tmp_path,
+        python_body='case "$*" in *cleanup) exit 3;; esac',
+        uv_body="exit 0",
+    )
+    requirements = tmp_path / "requirements.txt"
+    requirements.write_text("pkg==1.0\n", encoding="utf-8")
+
+    result = subprocess.run(  # noqa: S603 - runs the repo's own install script with test inputs
+        ["/bin/sh", str(INSTALL_SCRIPT), str(requirements)],
+        check=False,
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+    )
+
+    assert result.returncode != 0
+
+
+def test_install_script_cleans_up_and_fails_when_an_install_fails(tmp_path):
+    bin_dir, calls = _stub_tools(tmp_path, python_body="exit 0", uv_body="exit 7")
+    requirements = tmp_path / "requirements.txt"
+    requirements.write_text("first==1.0\nsecond==1.0\n", encoding="utf-8")
+
+    result = subprocess.run(  # noqa: S603 - runs the repo's own install script with test inputs
+        ["/bin/sh", str(INSTALL_SCRIPT), str(requirements)],
+        check=False,
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+    )
+
+    assert result.returncode != 0
+    lines = calls.read_text(encoding="utf-8").splitlines()
+    assert lines[0].endswith("configure")
+    assert "first==1.0" in lines[1]
+    # The second requirement is never attempted, and auth is removed once.
+    assert [line for line in lines if "second==1.0" in line] == []
+    assert [line for line in lines if line.endswith("cleanup")] == [lines[-1]]
+
+
+def test_install_script_keeps_installs_from_reading_the_requirements_file(tmp_path):
+    # An install that reads stdin must not swallow the remaining requirements.
+    bin_dir, calls = _stub_tools(
+        tmp_path, python_body="exit 0", uv_body="cat > /dev/null"
+    )
+    requirements = tmp_path / "requirements.txt"
+    requirements.write_text("first==1.0\nsecond==1.0\n", encoding="utf-8")
+
+    subprocess.run(  # noqa: S603 - runs the repo's own install script with test inputs
+        ["/bin/sh", str(INSTALL_SCRIPT), str(requirements)],
+        check=True,
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+    )
+
+    installs = [
+        line for line in calls.read_text(encoding="utf-8").splitlines() if "uv " in line
+    ]
+    assert len(installs) == 2
