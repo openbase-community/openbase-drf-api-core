@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -20,6 +21,7 @@ from payment.stripe_subscription_events import (
     stripe_subscription_product_id,
 )
 from payment.views import (
+    AddValueView,
     AppleWebhookView,
     StripeCheckoutView,
     StripeCustomerPortalView,
@@ -1411,3 +1413,113 @@ def test_webhook_adopts_new_subscription_after_previous_expires():
     assert subscription.platform_data["id"] == "sub_new"
     assert subscription.subscription_type == "prod_ultra"
     assert subscription.expiration_date == datetime.fromtimestamp(period_end, tz=UTC)
+
+
+def _add_value(user, *, intent=None, create_error=None, cancel_error=None):
+    request = APIRequestFactory().post(
+        "/api/payment/add-value/",
+        {"payment_method_id": "pm_test", "amount": "25.00"},
+        format="json",
+    )
+    force_authenticate(request, user=user)
+    with (
+        patch(
+            "payment.views.stripe.PaymentIntent.create",
+            return_value=intent,
+            side_effect=create_error,
+        ) as create,
+        patch(
+            "payment.views.stripe.PaymentIntent.cancel", side_effect=cancel_error
+        ) as cancel,
+    ):
+        response = AddValueView.as_view()(request)
+    return response, create, cancel
+
+
+@pytest.fixture
+def add_value_account():
+    user = get_user_model().objects.create_user(email="topup@example.com")
+    account = user.get_account()
+    Account.objects.filter(pk=account.pk).update(balance=10)
+    return user, account
+
+
+def test_add_value_credits_balance_for_a_succeeded_payment(add_value_account):
+    user, account = add_value_account
+
+    response, create, cancel = _add_value(
+        user, intent=SimpleNamespace(id="pi_paid", status="succeeded")
+    )
+
+    account.refresh_from_db()
+    assert response.status_code == 200
+    assert account.balance == 35
+    assert create.call_args.kwargs["amount"] == 2500
+    assert create.call_args.kwargs["customer"] == account.customer_id
+    assert create.call_args.kwargs["idempotency_key"].startswith("add-value-")
+    cancel.assert_not_called()
+
+
+def test_add_value_uses_a_new_idempotency_key_for_each_request(add_value_account):
+    user, _account = add_value_account
+    intent = SimpleNamespace(id="pi_paid", status="succeeded")
+
+    _response, first, _cancel = _add_value(user, intent=intent)
+    _response, second, _cancel = _add_value(user, intent=intent)
+
+    assert (
+        first.call_args.kwargs["idempotency_key"]
+        != second.call_args.kwargs["idempotency_key"]
+    )
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["requires_action", "processing", "requires_payment_method", "requires_capture"],
+)
+def test_add_value_does_not_credit_a_payment_that_has_not_succeeded(
+    add_value_account, status
+):
+    user, account = add_value_account
+
+    response, _create, cancel = _add_value(
+        user, intent=SimpleNamespace(id="pi_unpaid", status=status)
+    )
+
+    account.refresh_from_db()
+    assert response.status_code == 402
+    assert json.loads(response.content)["code"] == "payment_not_completed"
+    assert account.balance == 10
+    cancel.assert_called_once_with("pi_unpaid")
+
+
+def test_add_value_does_not_credit_when_the_unpaid_intent_cannot_be_cancelled(
+    add_value_account,
+):
+    user, account = add_value_account
+
+    response, _create, _cancel = _add_value(
+        user,
+        intent=SimpleNamespace(id="pi_processing", status="processing"),
+        cancel_error=stripe.error.InvalidRequestError("cannot cancel", "intent"),
+    )
+
+    account.refresh_from_db()
+    assert response.status_code == 402
+    assert account.balance == 10
+
+
+def test_add_value_does_not_credit_a_declined_card(add_value_account):
+    user, account = add_value_account
+
+    response, _create, cancel = _add_value(
+        user,
+        create_error=stripe.error.CardError(
+            "declined", "payment_method", "card_declined"
+        ),
+    )
+
+    account.refresh_from_db()
+    assert response.status_code == 400
+    assert account.balance == 10
+    cancel.assert_not_called()

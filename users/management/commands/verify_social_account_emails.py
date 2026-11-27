@@ -8,12 +8,32 @@ from config.email_verification import (
 )
 
 
+def _provider_vouches_for_email(user) -> bool:
+    """Whether a linked provider account recorded the user's address as verified.
+
+    Having a social account is not proof on its own: only providers that store
+    the address and its verified flag (Google, Apple) can vouch here.
+    """
+    email = (user.email or "").strip().lower()
+    if not email:
+        return False
+    for account in SocialAccount.objects.filter(user=user):
+        data = account.extra_data or {}
+        verified = data.get("email_verified", data.get("verified_email", False))
+        if (
+            str(data.get("email", "")).strip().lower() == email
+            and str(verified).lower() == "true"
+        ):
+            return True
+    return False
+
+
 class Command(BaseCommand):
     help = (
-        "Mark the primary email verified for users backed by a social provider "
-        "account. Heals accounts created before the social-verification "
-        "safeguard existed (e.g. Google sign-ins trapped behind the "
-        "verified-email gate). Idempotent."
+        "Mark the primary email verified for users whose linked social provider "
+        "account recorded that address as verified. Heals accounts created "
+        "before the social-verification safeguard existed (e.g. Google sign-ins "
+        "trapped behind the verified-email gate). Idempotent."
     )
 
     def add_arguments(self, parser):
@@ -41,6 +61,12 @@ class Command(BaseCommand):
         healed = 0
         for user in users:
             if user_has_verified_email(user):
+                continue
+            if not _provider_vouches_for_email(user):
+                self.stdout.write(
+                    f"Skipping {user.email} (id={user.id}): no provider-verified "
+                    "address on record."
+                )
                 continue
             self.stdout.write(f"Verifying email for {user.email} (id={user.id}).")
             if not dry_run:
