@@ -1,6 +1,7 @@
 import contextlib
 
 import stripe
+from allauth.core import context
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import (
@@ -13,6 +14,8 @@ from django.db.models.signals import post_save
 from django.dispatch import receiver
 from django.utils import timezone
 from rest_framework.authtoken.models import Token
+
+from config.app_sites import get_app_site
 
 stripe.api_key = settings.STRIPE_SECRET_KEY
 
@@ -77,13 +80,15 @@ class User(AbstractBaseUser, PermissionsMixin):
         "sites.Site", on_delete=models.SET_NULL, null=True, blank=True
     )
 
-    def get_account(self):
+    def _get_or_create_account(self):
         if not hasattr(self, "account") or self.account is None:
             from payment.models import Account
 
-            account = Account.objects.create(user_owner=self)
-        else:
-            account = self.account
+            return Account.objects.create(user_owner=self)
+        return self.account
+
+    def get_account(self):
+        account = self._get_or_create_account()
         if not account.customer_id and stripe_is_configured():
             with contextlib.suppress(stripe.error.AuthenticationError):
                 self.create_stripe_customer(account)
@@ -121,7 +126,14 @@ class User(AbstractBaseUser, PermissionsMixin):
 
     def save(self, *args, **kwargs):
         super().save(*args, **kwargs)
-        self.get_account()
+        # The request being answered, if any: an app may not want everybody who signs in
+        # to it to become a customer at Stripe. Nobody else may be left without one here,
+        # since payment views use `get_account().customer_id` as it is.
+        site = get_app_site(context.request)
+        if site and not site.customer_at_sign_in:
+            self._get_or_create_account()
+        else:
+            self.get_account()
 
     objects = UserManager()
 

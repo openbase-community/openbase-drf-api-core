@@ -71,7 +71,7 @@ Do not commit generated tfvars, local deployment metadata, or secret values.
 
 ## An app behind a proxy of its own, or with provider sign-in only
 
-A hosted app package can say three things about requests to its own hostname: the address browsers see when a proxy of the app's own stands in front of this server under another name (`public_origin`, used for absolute links and as the address a social provider sends people back to), the visitor's address as that proxy states it (`client_ip`, used by allauth's limits), and that people sign in through a social provider only (`provider_sign_in_only`: passwords, sign-in codes, sign-up forms and resets are refused on that hostname). It names a function under the entry-point group `api_core.app_sites`; `config/app_sites.py` has the details. Nothing changes for a deployment without one, or for the other apps beside it.
+A hosted app package can say four things about requests to its own hostname: the address browsers see when a proxy of the app's own stands in front of this server under another name (`public_origin`, used for absolute links and as the address a social provider sends people back to), the visitor's address as that proxy states it (`client_ip`, used by allauth's limits), that people sign in through a social provider only (`provider_sign_in_only`: passwords, sign-in codes, sign-up forms and resets are refused on that hostname), and that signing in makes nobody a customer at Stripe (`customer_at_sign_in=False`; what has to do with payments still makes one when it needs it). It names a function under the entry-point group `api_core.app_sites`; `config/app_sites.py` has the details. Nothing changes for a deployment without one, or for the other apps beside it.
 
 ## Field-test accounts
 

@@ -31,6 +31,10 @@ class AppSite(NamedTuple):
     client_ip: str | None = None
     # People sign in to this app through a social provider and in no other way.
     provider_sign_in_only: bool = False
+    # Whoever signs in becomes a customer at Stripe, with their address, before they pay
+    # anything. Off: not by signing in to this app. Whatever has to do with payments still
+    # makes the customer when it first needs one, as does signing in to another app.
+    customer_at_sign_in: bool = True
 
 
 # What signing in through a provider needs. On a site with ``provider_sign_in_only``

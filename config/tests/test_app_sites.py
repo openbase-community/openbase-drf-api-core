@@ -1,9 +1,11 @@
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from allauth.account.adapter import get_adapter
 from allauth.core import context
 from allauth.socialaccount.models import SocialApp
+from django.contrib.auth import get_user_model
 from django.contrib.sites.models import Site
 from django.test import Client
 
@@ -155,3 +157,57 @@ def test_what_provider_sign_in_needs_stays_open(google, app_site, path):
     app_site(AppSite(provider_sign_in_only=True))
     answer = Client(headers={"host": "own.test"}).get(path)
     assert b"provider_sign_in_only" not in answer.content
+
+
+def test_signing_in_makes_no_customer_at_stripe_where_the_app_says_so(
+    rf, app_site, settings, monkeypatch
+):
+    settings.STRIPE_SECRET_KEY = "sk_test_made_up"
+    made = []
+
+    def create(**sent):
+        made.append(sent["email"])
+        return SimpleNamespace(id=f"cus_{len(made)}")
+
+    monkeypatch.setattr("users.models.stripe.Customer.create", create)
+    users = get_user_model().objects
+
+    def sign_up(email, host):
+        with context.request_context(rf.get("/", headers={"host": host})):
+            return users.create_user(email=email)
+
+    app_site(AppSite(provider_sign_in_only=True))
+    sign_up("as-today@example.com", "own.test")
+    app_site(AppSite(customer_at_sign_in=False))
+    ours = sign_up("ours@example.com", "own.test")
+    sign_up("another-app@example.com", "testserver")
+    users.create_user(email="no-request@example.com")
+    assert made == [
+        "as-today@example.com",
+        "another-app@example.com",
+        "no-request@example.com",
+    ]
+
+    # The account is there, and has a customer as soon as something asks to pay with it.
+    ours = users.get(pk=ours.pk)
+    assert ours.account.customer_id == ""
+    with context.request_context(rf.get("/", headers={"host": "own.test"})):
+        assert ours.get_account().customer_id == "cus_4"
+    assert made[-1] == "ours@example.com"
+
+
+def test_signing_in_to_another_app_later_makes_the_customer(
+    rf, app_site, settings, monkeypatch
+):
+    settings.STRIPE_SECRET_KEY = "sk_test_made_up"
+    monkeypatch.setattr(
+        "users.models.stripe.Customer.create",
+        lambda **sent: SimpleNamespace(id="cus_later"),
+    )
+    app_site(AppSite(customer_at_sign_in=False))
+    with context.request_context(rf.get("/", headers={"host": "own.test"})):
+        user = get_user_model().objects.create_user(email="both@example.com")
+    assert user.account.customer_id == ""
+    with context.request_context(rf.get("/", headers={"host": "testserver"})):
+        user.save(update_fields=["last_login"])
+    assert user.account.customer_id == "cus_later"
