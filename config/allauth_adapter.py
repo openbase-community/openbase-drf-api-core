@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 from allauth.account.adapter import DefaultAccountAdapter
 from allauth.account.models import EmailAddress
@@ -12,7 +13,9 @@ from allauth.socialaccount.helpers import render_authentication_error
 from allauth.socialaccount.models import SocialAccount
 from allauth.socialaccount.providers.base import AuthError, AuthProcess
 from django.core.exceptions import PermissionDenied
+from django.utils.http import url_has_allowed_host_and_scheme
 
+from config.app_sites import get_app_site
 from config.email import get_request_from_email
 from config.email_verification import (
     provider_verified_emails,
@@ -23,6 +26,26 @@ from config.email_verification import (
 class AccountAdapter(DefaultAccountAdapter):
     def get_from_email(self) -> str:
         return get_request_from_email(context.request)
+
+    def get_client_ip(self, request) -> str:
+        site = get_app_site(request)
+        if site and site.client_ip:
+            return site.client_ip
+        return super().get_client_ip(request)
+
+    def is_safe_url(self, url) -> bool:
+        site = get_app_site(context.request)
+        if (
+            site
+            and site.public_origin
+            and url_has_allowed_host_and_scheme(
+                url,
+                allowed_hosts={urlsplit(site.public_origin).netloc},
+                require_https=site.public_origin.startswith("https://"),
+            )
+        ):
+            return True
+        return super().is_safe_url(url)
 
 
 class SocialAccountAdapter(DefaultSocialAccountAdapter):
