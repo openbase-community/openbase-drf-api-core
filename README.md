@@ -69,6 +69,10 @@ openbase-deploy config unset openbase-api-core STRIPE_SECRET_KEY
 
 Do not commit generated tfvars, local deployment metadata, or secret values.
 
+## An app behind a proxy of its own, or with provider sign-in only
+
+A hosted app package can say three things about requests to its own hostname: the address browsers see when a proxy of the app's own stands in front of this server under another name (`public_origin`, used for absolute links and as the address a social provider sends people back to), the visitor's address as that proxy states it (`client_ip`, used by allauth's limits), and that people sign in through a social provider only (`provider_sign_in_only`: passwords, sign-in codes, sign-up forms and resets are refused on that hostname). It names a function under the entry-point group `api_core.app_sites`; `config/app_sites.py` has the details. Nothing changes for a deployment without one, or for the other apps beside it.
+
 ## Field-test accounts
 
 **Field tests** are agent-driven, end-to-end tests that install the product clean-room in a VM and exercise production Openbase Cloud. A field test creates its throwaway user through the real product signup flow, receives the real allauth verification message through Resend's official testing-recipient mechanism, and completes normal email verification. It never uses a personal address or inbox.
