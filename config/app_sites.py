@@ -66,6 +66,9 @@ def get_app_site(request) -> AppSite | None:
 class AppSiteMiddleware:
     def __init__(self, get_response):
         self.get_response = get_response
+        # Now and not at the first request: with a package that cannot be imported a new
+        # server does not start, where it would answer every app's requests with an error.
+        _hooks()
 
     def __call__(self, request):
         site = get_app_site(request)
