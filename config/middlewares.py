@@ -10,6 +10,7 @@ from django.contrib.sites.models import SITE_CACHE, Site
 from django.contrib.sites.shortcuts import get_current_site
 from django.http import HttpResponse
 from django.http import JsonResponse
+from django.urls import Resolver404, resolve
 from django.utils.decorators import sync_and_async_middleware
 
 from config.email_verification import (
@@ -31,6 +32,7 @@ class RequireVerifiedEmailMiddleware:
             and user.is_authenticated
             and not user.is_staff
             and not user_has_verified_email(user)
+            and not self._is_for_a_view_with_own_accounts(request)
         ):
             if settings.REQUIRE_VERIFIED_EMAIL_AUTO_VERIFY_AUTHENTICATED:
                 ensure_user_email_verified(user)
@@ -43,6 +45,26 @@ class RequireVerifiedEmailMiddleware:
                 status=403,
             )
         return self.get_response(request)
+
+    def _is_for_a_view_with_own_accounts(self, request) -> bool:
+        """Whether the view signs people in by itself and never reads ``request.user``.
+
+        An app package may keep accounts of its own beside the shared ones. A shared
+        session that the browser happens to send along then says nothing about the
+        caller, and must not stop the request before the view has looked at its own
+        credentials. Such a view (what its URL pattern calls) carries the attribute
+        ``uses_own_accounts``: ``True``, or a callable without arguments that says
+        whether it does at the moment. Never set it on a view that reads
+        ``request.user``. Views without it are held to the shared rule, as ever.
+        """
+        try:
+            view = resolve(
+                request.path_info, getattr(request, "urlconf", None)
+            ).func
+        except Resolver404:
+            return False
+        own = getattr(view, "uses_own_accounts", False)
+        return bool(own() if callable(own) else own)
 
     def _is_exempt_path(self, path: str) -> bool:
         return any(

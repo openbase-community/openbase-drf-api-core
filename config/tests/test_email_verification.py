@@ -7,6 +7,7 @@ from allauth.account.models import EmailAddress
 from django.contrib.auth import get_user_model
 from django.http import JsonResponse
 from django.test import override_settings
+from django.urls import path
 
 from config.email_verification import user_has_verified_email
 from config.middlewares import RequireVerifiedEmailMiddleware
@@ -123,6 +124,48 @@ def test_require_verified_email_allows_staff_api_request(rf):
 
     assert response.status_code == 200
     assert user_has_verified_email(user) is False
+
+
+@pytest.mark.parametrize(
+    ("mark", "status"),
+    [
+        (None, 403),
+        (False, 403),
+        (lambda: False, 403),
+        (True, 200),
+        (lambda: True, 200),
+    ],
+)
+@override_settings(
+    REQUIRE_VERIFIED_EMAIL_EXEMPT_PATH_PREFIXES=["/api/auth/"],
+    REQUIRE_VERIFIED_EMAIL_AUTO_VERIFY_AUTHENTICATED=False,
+)
+def test_a_view_with_accounts_of_its_own_is_reached_whoever_the_shared_session_is(
+    rf, mark, status
+):
+    def view(request):
+        return _ok_response(request)
+
+    if mark is not None:
+        view.uses_own_accounts = mark
+    request = rf.get("/api/an-app/things/")
+    request.user = _create_user("unverified-elsewhere@example.com")
+    # Django resolves a request's own URL configuration when it has one.
+    request.urlconf = (path("api/an-app/things/", view),)
+
+    response = RequireVerifiedEmailMiddleware(_ok_response)(request)
+
+    assert response.status_code == status
+
+
+@override_settings(REQUIRE_VERIFIED_EMAIL_AUTO_VERIFY_AUTHENTICATED=False)
+def test_an_address_that_no_view_has_is_refused_as_before(rf):
+    request = rf.get("/api/nothing/here/")
+    request.user = _create_user("unverified@example.com")
+
+    response = RequireVerifiedEmailMiddleware(_ok_response)(request)
+
+    assert response.status_code == 403
 
 
 def test_require_verified_email_ignores_anonymous_request(rf):
