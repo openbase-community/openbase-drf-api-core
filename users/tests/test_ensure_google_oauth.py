@@ -128,3 +128,16 @@ def test_ensure_google_oauth_requires_requested_site_domain_to_exist():
             credentials_json=credentials_json,
             site_domains=["missing.example.com"],
         )
+
+
+def test_ensure_google_oauth_asks_for_the_scopes_named():
+    call_command("ensure_default_sites")
+
+    call_command(
+        "ensure_google_oauth",
+        credentials_json='{"client_id": "client-id", "client_secret": "client-secret"}',
+        scopes=["openid", "email"],
+    )
+
+    social_app = SocialApp.objects.get(provider="google")
+    assert social_app.settings == {"scope": ["openid", "email"]}

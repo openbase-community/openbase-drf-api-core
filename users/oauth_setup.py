@@ -152,6 +152,15 @@ class EnsureOAuthSocialAppCommand(BaseCommand):
             ),
         )
         parser.add_argument(
+            "--scope",
+            action="append",
+            dest="scopes",
+            help=(
+                "Ask the provider for this scope instead of its default ones. "
+                "Can be supplied multiple times."
+            ),
+        )
+        parser.add_argument(
             "--non-interactive",
             action="store_true",
             help="Skip prompting and exit successfully when credentials are unavailable.",
@@ -170,13 +179,16 @@ class EnsureOAuthSocialAppCommand(BaseCommand):
             return
 
         credentials = self.parse_credentials(credentials_raw)
+        app_settings = dict(credentials.settings or {})
+        if options.get("scopes"):
+            app_settings["scope"] = options["scopes"]
         upsert_social_app(
             provider=self.provider,
             name=options["name"],
             client_id=credentials.client_id,
             client_secret=credentials.client_secret,
             key=credentials.key,
-            settings=credentials.settings,
+            settings=app_settings,
             sites=sites,
         )
         self.stdout.write(
