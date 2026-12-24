@@ -554,11 +554,11 @@ SOCIALACCOUNT_ADAPTER = "config.allauth_adapter.SocialAccountAdapter"
 SOCIALACCOUNT_EMAIL_VERIFICATION = ACCOUNT_EMAIL_VERIFICATION
 SOCIALACCOUNT_EMAIL_AUTHENTICATION = True
 SOCIALACCOUNT_EMAIL_AUTHENTICATION_AUTO_CONNECT = True
-SOCIALACCOUNT_PROVIDERS = {
-    "google": {
-        "VERIFIED_EMAIL": True,
-    },
-}
+# No provider's "VERIFIED_EMAIL" here: it takes every address for proven, whatever the
+# provider says of it, and with the two settings above a Google account that carries
+# somebody else's address then opens that person's account. Google says itself which
+# addresses are verified (`email_verified`), and that is what counts.
+SOCIALACCOUNT_PROVIDERS = {"google": {}}
 
 LOGIN_URL = "/account/login"
 LOGIN_REDIRECT_URL = "/"  # Where to redirect after login
