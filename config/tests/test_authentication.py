@@ -1,8 +1,14 @@
-"""A JWT access token that outlives its user must be a clean 401.
+"""A JWT access token that outlives its user is refused, never a 500.
 
 allauth's stock ``JWTTokenAuthentication`` hands DRF a lazy user that raises
 ``DoesNotExist`` on first access, so a still-unexpired token of a deleted
-account turned into an HTTP 500 (and a Sentry event) instead of a 401.
+account turned into an HTTP 500 (and a Sentry event) instead of being refused
+like any other bad token.
+
+The default authentication classes list ``SessionAuthentication`` first, which
+sends no ``WWW-Authenticate`` challenge, so DRF answers every failed
+authentication on these endpoints, a malformed token included, with 403 rather
+than 401. Views whose first class is the JWT one answer 401.
 """
 
 import pytest
@@ -59,7 +65,7 @@ def test_valid_token_authenticates_a_loaded_user(user, access_token):
     assert payload["sub"] == str(user.pk)
 
 
-def test_deleted_user_token_is_unauthorized_after_account_deletion(access_token):
+def test_deleted_user_token_is_refused_after_account_deletion(access_token):
     client = bearer_client(access_token)
 
     deleted = client.post(DELETE_URL, {"confirm": "yes"}, format="json")
@@ -67,25 +73,24 @@ def test_deleted_user_token_is_unauthorized_after_account_deletion(access_token)
 
     response = client.get(PROFILE_URL)
 
-    assert response.status_code == 401
+    assert response.status_code == 403
     assert response.json() == {"detail": "User inactive or deleted."}
-    assert response["WWW-Authenticate"] == "Bearer"
 
 
-def test_inactive_user_token_is_unauthorized(user, access_token):
+def test_inactive_user_token_is_refused(user, access_token):
     user.is_active = False
     user.save(update_fields=["is_active"])
 
     response = bearer_client(access_token).get(PROFILE_URL)
 
-    assert response.status_code == 401
+    assert response.status_code == 403
     assert response.json() == {"detail": "User inactive or deleted."}
 
 
 def test_invalid_token_response_is_unchanged():
     response = bearer_client("not-a-jwt").get(PROFILE_URL)
 
-    assert response.status_code == 401
+    assert response.status_code == 403
     assert response.json() == {"detail": "Invalid token."}
 
 
