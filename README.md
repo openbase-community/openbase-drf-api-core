@@ -73,6 +73,10 @@ Do not commit generated tfvars, local deployment metadata, or secret values.
 
 A hosted app package can say four things about requests to its own hostname: the address browsers see when a proxy of the app's own stands in front of this server under another name (`public_origin`, used for absolute links and as the address a social provider sends people back to), the visitor's address as that proxy states it (`client_ip`, used by allauth's limits), that people sign in through a social provider only (`provider_sign_in_only`: passwords, sign-in codes, sign-up forms and resets are refused on that hostname), and that signing in makes nobody a customer at Stripe (`customer_at_sign_in=False`; what has to do with payments still makes one when it needs it). It names a function under the entry-point group `api_core.app_sites`; `config/app_sites.py` has the details. Nothing changes for a deployment without one, or for the other apps beside it.
 
+## Account deletion
+
+An account is deleted in one place, `users/account_deletion.py`: the `users/me/delete/` endpoint, the operator command `python manage.py delete_account EMAIL --confirm EMAIL` (for requests made by email; without `--confirm` it only reports the account and what blocks deletion) and field-test teardown all call `delete_account`. It deletes the Stripe customer, which cancels any subscription, before the database rows. An app package says what else must go, or what the owner has to remove first, through the entry-point groups `api_core.account_deletion_hooks` and `api_core.account_deletion_blockers`; the module's docstring has the contract. A blocked deletion answers 409 with the reasons.
+
 ## Field-test accounts
 
 **Field tests** are agent-driven, end-to-end tests that install the product clean-room in a VM and exercise production Openbase Cloud. A field test creates its throwaway user through the real product signup flow, receives the real allauth verification message through Resend's official testing-recipient mechanism, and completes normal email verification. It never uses a personal address or inbox.
@@ -121,7 +125,7 @@ openbase run -a <app> python manage.py field_test_account \
 
 - Exact allowlist and Resend-recipient guards run before account reads/writes and again against fetched users. Staff and superuser accounts are always refused.
 - User creation, password validation, mandatory verification, email template rendering, Resend submission, and allauth confirmation all run through their normal production paths.
-- Destruction reuses the canonical account-deletion path (`user.delete()`, the same cascade as `users.views.DeleteUserView`), so owned data is cleaned exactly like a real account deletion.
+- Destruction reuses the canonical account-deletion path (`users.account_deletion.delete_account`, the same one `users.views.DeleteUserView` calls), so what the account holds, inside the database and outside it, is removed exactly like a real account deletion. That includes the Stripe customer made at signup.
 - `--mock-payment` requires an already verified email and only writes a local `payment.Subscription` row; it makes no payment-provider call.
 - A dedicated delivery canary may separately test receipt by a real mailbox provider. Core field tests use Resend's testing recipient and never a personal inbox.
 

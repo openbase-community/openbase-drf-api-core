@@ -17,6 +17,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from payment.models import Account, Subscription
+from users.account_deletion import delete_account
 from users.field_test_accounts import (
     assert_reserved_field_test_email,
     normalize_email,
@@ -39,7 +40,7 @@ class Command(BaseCommand):
         group.add_argument(
             "--destroy",
             metavar="EMAIL",
-            help="Delete the throwaway user through the canonical cascade.",
+            help="Delete the throwaway user through the canonical account deletion.",
         )
         group.add_argument(
             "--mock-payment",
@@ -80,12 +81,13 @@ class Command(BaseCommand):
             msg = "Refusing to destroy a staff or superuser account. No changes were made."
             raise CommandError(msg)
         user_id = user.id
-        user.delete()
+        removed = delete_account(user)
         return {
             "action": "destroy",
             "email": email,
             "destroyed": True,
             "user_id": user_id,
+            "removed": removed,
         }
 
     def _mock_payment(self, email: str) -> dict:
@@ -99,7 +101,9 @@ class Command(BaseCommand):
         if user.is_staff or user.is_superuser:
             msg = "Refusing to grant entitlement to a staff or superuser account."
             raise CommandError(msg)
-        if not user.emailaddress_set.filter(email__iexact=email, verified=True).exists():
+        if not user.emailaddress_set.filter(
+            email__iexact=email, verified=True
+        ).exists():
             msg = "Verify the field-test email through the real signup flow first."
             raise CommandError(msg)
         with transaction.atomic():
