@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import time
 
 import pytest
 import sentry_sdk
@@ -11,8 +12,9 @@ from django.test import override_settings
 from django.urls import path
 from sentry_sdk.transport import Transport
 
+from config.credentials import REMOVED, without_credentials
 from config.sentry import init_sentry
-from config.sentry_privacy import REMOVED, remove_user_content
+from config.sentry_privacy import remove_private_content
 
 BODY = "what the person wrote"
 QUERY = "what-the-person-searched"
@@ -106,7 +108,7 @@ def _post(request_path, body, content_type):
             (b"content-length", str(len(body)).encode()),
             *((name.encode(), value.encode()) for name, value in SECRETS.items()),
         ],
-        "query_string": f"q={QUERY}".encode(),
+        "query_string": f"q={QUERY}&token={SECRETS['cookie']}".encode(),
         "server": ("testserver", 443),
         "client": ("203.0.113.9", 50000),
     }
@@ -127,48 +129,108 @@ def _without_source_lines(event):
     return json.dumps(event)
 
 
+KEPT_HEADERS = {"host": "testserver", "user-agent": "a-client/1.0"}
+
+
 @pytest.mark.parametrize(
     ("body", "content_type"),
     [
         (json.dumps({"content": BODY}).encode(), "application/json"),
         (f"content={BODY}".encode(), "application/x-www-form-urlencoded"),
-        (BODY.encode(), "text/plain"),
-        (b"RIFF" + BODY.encode(), "audio/wav"),
     ],
 )
-def test_a_report_about_a_request_holds_nothing_the_person_sent(
+def test_a_report_keeps_the_request_without_its_credentials(
     reports, body, content_type
 ):
     _post("/breaks/", body, content_type)
 
     (event,) = reports["event"]
-    # It still says what broke and where.
     assert event["exception"]["values"][0]["type"] == "ReadsBodyThenBreaksError"
     assert event["transaction"] == "/breaks/"
     assert event["request"] == {
         "method": "POST",
         "url": "https://testserver/breaks/",
+        "query_string": f"q={QUERY}&token={REMOVED}",
+        "data": {"content": BODY},
         "headers": {
-            "host": "testserver",
-            "user-agent": "a-client/1.0",
+            **KEPT_HEADERS,
             "content-type": content_type,
             "content-length": str(len(body)),
         },
     }
     text = _without_source_lines(event)
-    for private in (BODY, QUERY, "203.0.113.9", *SECRETS.values()):
+    for private in ("203.0.113.9", *SECRETS.values()):
         assert private not in text
 
 
-def test_a_performance_trace_holds_nothing_the_person_sent(reports):
-    _post("/works/", json.dumps({"content": BODY}).encode(), "application/json")
+def test_a_performance_trace_keeps_the_request_without_its_credentials(reports):
+    body = {"content": BODY, "password": SECRETS["cookie"]}
+    _post("/works/", json.dumps(body).encode(), "application/json")
 
     assert reports["event"] == []
     (trace,) = reports["transaction"]
-    assert set(trace["request"]) == {"method", "url", "headers"}
+    assert trace["request"]["data"]["content"] == BODY
     text = json.dumps(trace)
-    for private in (BODY, QUERY, *SECRETS.values()):
+    for private in SECRETS.values():
         assert private not in text
+
+
+CREDENTIALS = {
+    "a sign-in": {"email": "a@b.example", "password": "PRIVATE"},
+    "a sign-up form": {"password1": "PRIVATE", "password2": "PRIVATE"},
+    "a password reset": {"key": "PRIVATE", "password": "PRIVATE"},
+    "a new password": {"current_password": "PRIVATE", "new_password": "PRIVATE"},
+    "a sign-in code": {"code": "PRIVATE"},
+    "a code sent as a number": {"code": 918273},
+    "a provider's tokens": {"token": {"id_token": "PRIVATE", "client_id": "PRIVATE"}},
+    "a refresh": {"refreshToken": "PRIVATE"},
+    "a secret setting": {"key": "STRIPE", "value": "PRIVATE", "is_secret": True},
+    "several settings": {"set": [{"key": "A", "value": "PRIVATE"}], "unset": []},
+    "an environment": {"common_environment": {"A": "PRIVATE", "B": "PRIVATE"}},
+    "a database": {"credentials": {"read": {"username": "u", "password": "PRIVATE"}}},
+    "storage": {"secret_access_key": "PRIVATE", "access_key_id": "PRIVATE"},
+    "an address": {"url": "postgres://user:PRIVATE@db.example/app"},
+    "a header in a text": {"log": "sent Authorization: Bearer PRIVATE and failed"},
+    "a token by its look": {"note": "use obmt_PRIVATEa8Kd0fJ3kLq9ZxW2mN5pR7tY1uB4vC"},
+    "a body in a body": {"payload": json.dumps({"a": 1, "password": "PRIVATE"})},
+    "very deep": {"a": {"b": {"c": {"d": {"e": {"f": {"token": "PRIVATE"}}}}}}},
+}
+
+
+@pytest.mark.parametrize("what", CREDENTIALS)
+def test_a_credential_in_a_body_is_masked(reports, what):
+    body = {"kept": BODY, **CREDENTIALS[what]}
+    _post("/breaks/", json.dumps(body).encode(), "application/json")
+
+    (event,) = reports["event"]
+    assert event["request"]["data"]["kept"] == BODY
+    text = _without_source_lines(event)
+    assert "PRIVATE" not in text
+    assert "918273" not in text
+
+
+def test_what_is_not_a_credential_stays():
+    body = {
+        "model": "a-model",
+        "max_tokens": 4096,
+        "is_secret": False,
+        "messages": [{"role": "user", "content": 'She said: "no", twice.'}],
+        "id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+        "commit": "164cf57d0b1c2a3f4e5d6c7b8a9f0e1d2c3b4a59",
+        "url": "https://example.com/a?b=c",
+        "keyboard": "de",
+        "environment": "staging",
+        "empty": None,
+    }
+
+    assert without_credentials(body) == body
+
+
+def test_a_very_long_text_does_not_hold_up_the_server():
+    for piece in ("a", 'a="', "a=\\", "Bearer ", "://", "aB1-", '"token": '):
+        started = time.process_time()
+        without_credentials(piece * (200_000 // len(piece)))
+        assert time.process_time() - started < 2
 
 
 def test_a_signed_token_in_the_path_is_masked(reports):
@@ -202,10 +264,10 @@ def test_a_logged_database_refusal_does_not_quote_the_row(reports):
 
 def test_ids_and_task_names_stay_because_they_help_find_the_bug():
     uuid = "0f8fad5b-d9cb-469f-a165-70867728950e"
-    event = remove_user_content(
+    event = remove_private_content(
         {
             "transaction": "some_app.a_long_module_name.tasks.send_a_long_named_thing",
-            "request": {"method": "GET", "url": f"https://h/items/{uuid}/?q={QUERY}"},
+            "request": {"method": "GET", "url": f"https://h/items/{uuid}/"},
         }
     )
 
@@ -216,14 +278,14 @@ def test_ids_and_task_names_stay_because_they_help_find_the_bug():
 
 
 def test_an_unmatched_path_is_masked_in_the_transaction_name_too():
-    event = remove_user_content({"transaction": f"/missing/{SIGNED_TOKEN}/x"})
+    event = remove_private_content({"transaction": f"/missing/{SIGNED_TOKEN}/x"})
 
     assert event["transaction"] == f"/missing/{REMOVED}/x"
 
 
 def test_an_outgoing_requests_query_is_removed():
     data = {"url": "https://api.example/v1", "http.query": QUERY, "http.fragment": "f"}
-    event = remove_user_content(
+    event = remove_private_content(
         {
             "breadcrumbs": {"values": [{"type": "http", "data": dict(data)}]},
             "spans": [{"op": "http.client", "data": dict(data)}],
@@ -238,7 +300,7 @@ def test_an_outgoing_requests_query_is_removed():
 def test_an_event_without_a_request_is_left_alone():
     event = {"exception": {"values": [{"type": "ValueError", "value": "no"}]}}
 
-    assert remove_user_content(event) == {
+    assert remove_private_content(event) == {
         "exception": {"values": [{"type": "ValueError", "value": "no"}]}
     }
 
