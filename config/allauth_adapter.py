@@ -16,6 +16,7 @@ from django.core.exceptions import PermissionDenied
 from django.utils.http import url_has_allowed_host_and_scheme
 
 from config.app_sites import get_app_site
+from config.client_address import client_address
 from config.email import get_request_from_email
 from config.email_verification import (
     provider_verified_emails,
@@ -31,7 +32,9 @@ class AccountAdapter(DefaultAccountAdapter):
         site = get_app_site(request)
         if site and site.client_ip:
             return site.client_ip
-        return super().get_client_ip(request)
+        # allauth itself would take the first address of the forwarding chain, or
+        # in later versions the proxy's own.
+        return client_address(request)
 
     def is_safe_url(self, url) -> bool:
         site = get_app_site(context.request)
