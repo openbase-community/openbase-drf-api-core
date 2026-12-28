@@ -261,6 +261,9 @@ REST_FRAMEWORK = {
     ]
     + (["rest_framework.renderers.BrowsableAPIRenderer"] if DEBUG else []),
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    # Throttles count anonymous callers by the last address of X-Forwarded-For,
+    # which the proxy wrote, and not by the whole header (config.client_address).
+    "NUM_PROXIES": 1,
 }
 
 SPECTACULAR_SETTINGS = {
