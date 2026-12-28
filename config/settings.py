@@ -3,12 +3,11 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import dj_database_url
-import sentry_sdk
 from dotenv import load_dotenv
 
 from config.installed_apps import get_installed_apps, load_all_package_settings
 from config.logging import get_logging_config
-from config.sentry import filter_expected_sentry_events
+from config.sentry import init_sentry
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -430,18 +429,14 @@ ADMIN_SUFFIX = os.environ["DJANGO_ADMIN_SUFFIX"] if not DEBUG else ""
 # without a DSN (local/dev, or a project that hasn't configured one) runs
 # without Sentry. Optional SENTRY_ENVIRONMENT / SENTRY_TRACES_SAMPLE_RATE tune
 # the environment label and performance-tracing sample rate (default 0 =
-# errors only). Local variables are excluded because application frames can
-# contain short-lived credentials (for example, workspace provisioning bundles).
-# send_default_pii stays at the SDK default (False).
+# errors only). What a report may hold is decided in config.sentry.
 SENTRY_DSN = os.environ.get("SENTRY_DSN")
 
 
 if SENTRY_DSN:
-    sentry_sdk.init(
+    init_sentry(
         dsn=SENTRY_DSN,
         environment=os.environ.get("SENTRY_ENVIRONMENT") or None,
-        include_local_variables=False,
-        before_send=filter_expected_sentry_events,
         traces_sample_rate=float(os.environ.get("SENTRY_TRACES_SAMPLE_RATE", "0")),
     )
 
