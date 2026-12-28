@@ -16,6 +16,7 @@ import re
 from urllib.parse import parse_qsl, urlencode
 
 from config.credentials import REMOVED, without_credentials
+from config.database_errors import without_row_values
 
 REPORTED_REQUEST_HEADERS = frozenset(
     {"accept", "content-length", "content-type", "host", "user-agent"}
@@ -25,17 +26,15 @@ REPORTED_REQUEST_HEADERS = frozenset(
 # (36 characters) are shorter and stay, because they help find the bug.
 _LONG_PATH_SEGMENT = re.compile(r"[^/?#]{41,}")
 
-# Postgres explains a refusal with the values of the row it refused, on lines
-# of their own after the message. The second form is a message that was
-# rendered into JSON or a repr on its way into a log line.
-_DATABASE_ROW_VALUES = re.compile(r"(?:\n|\\n)(?:DETAIL|CONTEXT):.*", re.DOTALL)
-
 # An outgoing request's address without its query is enough to say what failed.
 _OUTGOING_QUERY_KEYS = ("http.query", "http.fragment")
 
 
-def remove_private_content(event):
-    """Remove from an event, in place, credentials and the values of stored rows."""
+def remove_private_content(event, error=None):
+    """Remove from an event, in place, credentials and the values of stored rows.
+
+    ``error`` is the exception the event reports, when there is one.
+    """
     if "request" in event:
         event["request"] = _reported_request(event["request"] or {})
     transaction = event.get("transaction") or ""
@@ -44,13 +43,13 @@ def remove_private_content(event):
         event["transaction"] = _LONG_PATH_SEGMENT.sub(REMOVED, transaction)
 
     for exception in _values(event.get("exception")):
-        _remove_row_values(exception, "value")
+        _remove_row_values(exception, "value", error)
     logentry = event.get("logentry") or {}
     for key in ("message", "formatted", "params"):
-        _remove_row_values(logentry, key)
+        _remove_row_values(logentry, key, error)
 
     for breadcrumb in _values(event.get("breadcrumbs")):
-        _remove_row_values(breadcrumb, "message")
+        _remove_row_values(breadcrumb, "message", error)
         _remove_outgoing_query(breadcrumb)
     for span in event.get("spans") or []:
         _remove_outgoing_query(span)
@@ -100,15 +99,9 @@ def _values(interface):
     return [value for value in interface or [] if isinstance(value, dict)]
 
 
-def _remove_row_values(holder, key):
-    value = holder.get(key)
-    if isinstance(value, str):
-        holder[key] = _DATABASE_ROW_VALUES.sub("", value)
-    elif isinstance(value, (list, tuple)):
-        holder[key] = [
-            _DATABASE_ROW_VALUES.sub("", item) if isinstance(item, str) else item
-            for item in value
-        ]
+def _remove_row_values(holder, key, error):
+    if holder.get(key):
+        holder[key] = without_row_values(holder[key], error)
 
 
 def _remove_outgoing_query(holder):
