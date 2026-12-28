@@ -12,7 +12,8 @@ import structlog
 from django.conf import settings
 from django.db import DatabaseError, connection, transaction
 
-from config.database_errors import REMOVED, without_row_values
+from config.credentials import REMOVED
+from config.database_errors import without_row_values
 from config.logging import get_structlog_renderer
 
 VALUE = "kept4me"

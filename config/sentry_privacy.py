@@ -1,19 +1,22 @@
-"""Keep what people send out of error reports.
+"""Keep sign-ins and stored rows out of error reports.
 
-An error report is for finding a bug, not for reading someone's data. The SDK
-attaches request bodies (up to 10,000 bytes by default), query strings and all
-but a few headers, so a report could hold a prompt, a recording, a document or
-a working sign-in. ``init_sentry`` turns bodies off at the source; this module
-lists the little a report may say about a request and removes the rest, so a
-new header or a new SDK default stays out until someone adds it here.
+A report keeps the request that failed, because it helps find the bug, but
+nothing in it that lets a reader sign in or act for the person who sent it.
+The SDK attaches the request body (up to 10,000 bytes by default), the query
+string and all but a few headers. The body and the query stay without the
+credentials in them (``config.credentials``). Of the headers only the ones
+listed here stay, so a new header that carries a credential is out until
+someone adds it.
 
 What it cannot see is content that code itself puts in an exception message
 or a log line. Do not do that.
 """
 
 import re
+from urllib.parse import parse_qsl, urlencode
 
-from config.database_errors import REMOVED, without_row_values
+from config.credentials import REMOVED, without_credentials
+from config.database_errors import without_row_values
 
 REPORTED_REQUEST_HEADERS = frozenset(
     {"accept", "content-length", "content-type", "host", "user-agent"}
@@ -27,8 +30,8 @@ _LONG_PATH_SEGMENT = re.compile(r"[^/?#]{41,}")
 _OUTGOING_QUERY_KEYS = ("http.query", "http.fragment")
 
 
-def remove_user_content(event, error=None):
-    """Remove from an event, in place, whatever a person sent or stored.
+def remove_private_content(event, error=None):
+    """Remove from an event, in place, credentials and the values of stored rows.
 
     ``error`` is the exception the event reports, when there is one.
     """
@@ -62,6 +65,10 @@ def _reported_request(request):
         host, slash, path = rest.partition("/")
         path = _LONG_PATH_SEGMENT.sub(REMOVED, re.split(r"[?#]", path)[0])
         reported["url"] = f"{scheme}{separator}{host}{slash}{path}"
+    if request.get("query_string"):
+        reported["query_string"] = _reported_query(request["query_string"])
+    if request.get("data"):
+        reported["data"] = without_credentials(request["data"])
     headers = {
         name: value
         for name, value in (request.get("headers") or {}).items()
@@ -70,6 +77,20 @@ def _reported_request(request):
     if headers:
         reported["headers"] = headers
     return reported
+
+
+def _reported_query(query):
+    if not isinstance(query, str):
+        return without_credentials(query)
+    pairs = parse_qsl(query, keep_blank_values=True)
+    return urlencode(
+        [
+            (name, value)
+            for pair in pairs
+            for name, value in without_credentials(dict([pair])).items()
+        ],
+        safe="[]",
+    )
 
 
 def _values(interface):

@@ -20,7 +20,7 @@ import re
 import sys
 import traceback
 
-REMOVED = "[removed]"
+from config.credentials import REMOVED
 
 # A line break, as it is or as it looks in a repr or in JSON.
 _BREAK = r"(?:\n|\\n)"
