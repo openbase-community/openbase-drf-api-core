@@ -1,6 +1,7 @@
-"""Deleting an account removes what it holds outside the database first, and
-the rows last, so a failure part-way leaves an account that can be deleted
-again."""
+"""Deleting an account removes what it holds outside the database first, so a
+failure part-way leaves an account that can be deleted again. Stripe comes
+last, once the database has confirmed that the rows can go, so an account that
+stays keeps its plan."""
 
 import json
 from datetime import timedelta
@@ -12,6 +13,7 @@ import pytest
 import stripe
 from django.contrib.auth import get_user_model
 from django.core.management import CommandError, call_command
+from django.db import connection, models
 from django.utils import timezone
 from rest_framework.test import APIClient, APIRequestFactory
 
@@ -62,7 +64,7 @@ def stripe_subscription(user, *, active=True) -> Subscription:
     )
 
 
-def test_hooks_run_then_the_stripe_customer_goes_then_the_rows(user, app_entry_points):
+def test_hooks_run_then_the_rows_go_then_the_stripe_customer(user, app_entry_points):
     customer_id = Account.objects.get(user_owner=user).customer_id
     stripe_subscription(user)
     order = []
@@ -73,7 +75,9 @@ def test_hooks_run_then_the_stripe_customer_goes_then_the_rows(user, app_entry_p
         return {"servers_removed": 2}
 
     def delete_customer(deleted_customer_id):
-        assert User.objects.filter(pk=user.pk).exists()
+        # Deleted and checked, but not committed yet.
+        assert not User.objects.filter(pk=user.pk).exists()
+        assert connection.in_atomic_block
         order.append(("stripe", deleted_customer_id))
 
     app_entry_points.hooks.append(hook)
@@ -139,17 +143,27 @@ def test_a_customer_already_gone_at_stripe_does_not_stop_the_deletion(
     assert not User.objects.filter(pk=user.pk).exists()
 
 
-def test_any_other_stripe_failure_leaves_the_account_as_it_was(user, app_entry_points):
+@pytest.mark.parametrize(
+    "refused",
+    [
+        stripe.error.InvalidRequestError("Bad request", "id", code="bad_request"),
+        stripe.error.PermissionError("The key may not delete customers"),
+        stripe.error.APIConnectionError("Stripe does not answer"),
+    ],
+)
+def test_any_other_stripe_failure_leaves_the_account_as_it_was(
+    user, app_entry_points, refused
+):
     customer_id = Account.objects.get(user_owner=user).customer_id
     subscription = stripe_subscription(user)
-    refused = stripe.error.InvalidRequestError("Bad request", "id", code="bad_request")
+    client = APIClient()
+    client.force_authenticate(user=user)
 
-    with (
-        patch(STRIPE_DELETE, side_effect=refused),
-        pytest.raises(stripe.error.InvalidRequestError),
-    ):
-        delete_account(user)
+    with patch(STRIPE_DELETE, side_effect=refused):
+        response = client.post(DELETE_URL, {"confirm": "yes"}, format="json")
 
+    assert response.status_code == 503
+    assert "Your plan is unchanged" in response.json()["detail"]
     assert User.objects.filter(pk=user.pk).exists()
     assert Account.objects.get(user_owner=user).customer_id == customer_id
     subscription.refresh_from_db()
@@ -168,35 +182,46 @@ def test_stripe_is_left_alone_where_it_is_not_configured(
     assert not User.objects.filter(pk=user.pk).exists()
 
 
-def test_an_account_whose_rows_outlive_its_stripe_customer_is_a_free_one(
-    user, app_entry_points
+def protect_the_account_row(monkeypatch):
+    """A related row that refuses to go, as an app's own model may have."""
+    field = Subscription._meta.get_field("account")  # noqa: SLF001
+    monkeypatch.setattr(field.remote_field, "on_delete", models.PROTECT)
+
+
+def refer_to_the_user_until_commit(user):
+    """A row of a table this code does not know, whose reference Postgres
+    checks only at commit, like every foreign key Django makes."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "create table left_behind (user_id bigint references users_user "
+            "deferrable initially deferred)"
+        )
+        cursor.execute("insert into left_behind values (%s)", [user.pk])
+
+
+@pytest.mark.parametrize("reference", ["protected row", "checked at commit"])
+def test_rows_that_cannot_go_leave_the_plan_and_never_reach_stripe(
+    user, app_entry_points, monkeypatch, reference
 ):
-    """The last step failing must not leave a paid account pointing at a
-    customer that is gone."""
+    customer_id = Account.objects.get(user_owner=user).customer_id
     subscription = stripe_subscription(user)
-    manual_grant_user = User.objects.create_user(email="granted@example.com")
-    manual_grant = Subscription.objects.create(
-        account=Account.objects.get(user_owner=manual_grant_user),
-        subscription_type="field-test",
-        expiration_date=timezone.now() + timedelta(days=30),
-        platform_data={"provider": "field-test", "manual_grant": True},
-    )
+    if reference == "protected row":
+        protect_the_account_row(monkeypatch)
+    else:
+        refer_to_the_user_until_commit(user)
+    client = APIClient()
+    client.force_authenticate(user=user)
 
-    with (
-        patch(STRIPE_DELETE),
-        patch.object(User, "delete", side_effect=RuntimeError("rows stay")),
-    ):
-        with pytest.raises(RuntimeError, match="rows stay"):
-            delete_account(user)
-        with pytest.raises(RuntimeError, match="rows stay"):
-            delete_account(manual_grant_user)
+    with patch(STRIPE_DELETE) as delete_customer:
+        response = client.post(DELETE_URL, {"confirm": "yes"}, format="json")
 
+    delete_customer.assert_not_called()
+    assert response.status_code == 409
+    assert "has to be removed first" in response.json()["detail"]
+    assert User.objects.filter(pk=user.pk).exists()
+    assert Account.objects.get(user_owner=user).customer_id == customer_id
     subscription.refresh_from_db()
-    assert not subscription.is_active()
-    assert Account.objects.get(user_owner=user).customer_id == ""
-    # Not billed through Stripe, so deleting the customer ends nothing.
-    manual_grant.refresh_from_db()
-    assert manual_grant.is_active()
+    assert subscription.is_active()
 
 
 def test_the_endpoint_deletes_the_account(user, app_entry_points):

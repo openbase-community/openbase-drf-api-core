@@ -80,7 +80,7 @@ def stub_stripe_customer_creation(monkeypatch, block_stripe_network):
     patches win over this stub.
 
     Deleting an account deletes that customer again
-    (`users.account_deletion.close_stripe_customer`), so the stand-in covers
+    (`users.account_deletion.delete_account`), so the stand-in covers
     deletion too; tests about it patch
     `users.account_deletion.stripe.Customer.delete`.
     """
