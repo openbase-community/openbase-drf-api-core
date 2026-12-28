@@ -71,13 +71,18 @@ def block_stripe_network(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def stub_stripe_customer_creation(monkeypatch, block_stripe_network):
-    """Give every test a local stand-in for Stripe customer creation.
+    """Give every test a local stand-in for Stripe customer creation and deletion.
 
     `User.save()` calls `get_account()`, which creates a Stripe customer for any
     new account while Stripe is configured, so without this every test that
     creates a user would need its own patch. Tests that care about the customer
     id still patch `users.models.stripe.Customer.create` themselves; nested
     patches win over this stub.
+
+    Deleting an account deletes that customer again
+    (`users.account_deletion.delete_account`), so the stand-in covers
+    deletion too; tests about it patch
+    `users.account_deletion.stripe.Customer.delete`.
     """
     counter = itertools.count(1)
 
@@ -87,5 +92,9 @@ def stub_stripe_customer_creation(monkeypatch, block_stripe_network):
     async def create_async(**kwargs):
         return create(**kwargs)
 
+    def delete(customer_id, **_kwargs):
+        return SimpleNamespace(id=customer_id, deleted=True)
+
     monkeypatch.setattr(stripe.Customer, "create", create)
     monkeypatch.setattr(stripe.Customer, "create_async", create_async)
+    monkeypatch.setattr(stripe.Customer, "delete", delete)
