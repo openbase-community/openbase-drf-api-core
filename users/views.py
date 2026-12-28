@@ -1,14 +1,13 @@
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from drf_spectacular.utils import extend_schema, inline_serializer
 from rest_framework import generics, status
 from rest_framework import serializers as drf_serializers
-from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import serializers
-from .account_deletion import delete_account
 from .models import (
     UserAPNSToken,
 )
@@ -90,8 +89,7 @@ class APNSView(APIView):
 
 
 class DeleteUserView(APIView):
-    # Commonly known as "delete-account". Removes the user and everything the
-    # account holds, inside and outside the database: see account_deletion.py.
+    # Commonly known as "delete-account".  This will remove the user from the system (and their associated Account object if they have one).
 
     @extend_schema(
         request=inline_serializer(
@@ -109,5 +107,5 @@ class DeleteUserView(APIView):
         if not confirm or confirm != "yes":
             msg = "Key 'confirm' is required. Must be set to 'yes'"
             raise ValidationError(msg)
-        delete_account(request.user)
+        self.request.user.delete()
         return Response({"message": "Account deleted successfully."})

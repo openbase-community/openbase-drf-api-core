@@ -28,11 +28,6 @@ def main():
         raise ImportError(
             msg,
         ) from exc
-    if not sys.stderr.isatty():
-        # Nobody is at a terminal, so an uncaught error ends up in stored logs.
-        from config.database_errors import print_uncaught_error  # noqa: PLC0415
-
-        sys.excepthook = print_uncaught_error
     execute_from_command_line(sys.argv)
 
 

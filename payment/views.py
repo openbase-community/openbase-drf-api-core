@@ -51,10 +51,7 @@ from payment.analytics import (
     stripe_event_to_analytics_event,
 )
 from payment.models import Account, Subscription
-from payment.stripe_subscription_events import (
-    apply_stripe_subscription_event,
-    stripe_subscription_is_terminal,
-)
+from payment.stripe_subscription_events import apply_stripe_subscription_event
 from payment.subscription_hooks import run_subscription_cancellation_hooks
 from payment.tiers import (
     subscription_tier,
@@ -687,20 +684,6 @@ class StripeWebhookView(APIView):
                     customer_id=subscription_object["customer"]
                 )
             except Account.DoesNotExist:
-                if (
-                    event.type == "customer.subscription.deleted"
-                    or stripe_subscription_is_terminal(subscription_object)
-                ):
-                    # A deleted account: deleting it deleted its Stripe
-                    # customer, and this is Stripe reporting the subscription
-                    # that ended with it. Nothing is left here to revoke, so
-                    # acknowledge it; a 400 would have Stripe retry for days.
-                    logger.info(
-                        "Subscription ended for a Stripe customer with no account",
-                        customer_id=subscription_object["customer"],
-                        event_type=event.type,
-                    )
-                    return Response(status=status.HTTP_200_OK)
                 logger.exception(
                     "No account found for Stripe customer",
                     customer_id=subscription_object["customer"],
