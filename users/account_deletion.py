@@ -2,10 +2,14 @@
 
 Every path that removes a user goes through ``delete_account``: the
 ``users/me/delete/`` endpoint, the operator ``delete_account`` command (for
-requests made by email) and field-test teardown. Deleting the database rows is
-the last step, not the only one: what the account holds outside the database
-goes first, so a failure part-way leaves an account that can simply be deleted
-again.
+requests made by email) and field-test teardown. What the account holds outside
+the database goes first, so a failure part-way leaves an account that can
+simply be deleted again.
+
+The Stripe customer is the exception, because deleting it ends the plan at once
+and cannot be undone. The rows are deleted and the database confirms that they
+can go, then the customer is deleted, and only then are the rows committed. So
+an account that stays keeps its plan, whichever of the two fails.
 
 api-core must stay reusable across projects, so it cannot import consuming
 apps to remove their resources. App packages contribute through two
@@ -33,11 +37,13 @@ import importlib.metadata
 
 import stripe
 import structlog
-from django.utils import timezone
+from django.contrib.auth import get_user_model
+from django.db import IntegrityError, connection, transaction
+from django.db.models import ProtectedError, RestrictedError
 from rest_framework import status
 from rest_framework.exceptions import APIException
 
-from payment.models import Account, Subscription
+from payment.models import Account
 from users.models import stripe_is_configured
 
 logger = structlog.get_logger(__name__)
@@ -52,6 +58,23 @@ class AccountDeletionBlocked(APIException):
     status_code = status.HTTP_409_CONFLICT
     default_detail = "This account cannot be deleted yet."
     default_code = "account_deletion_blocked"
+
+
+class AccountDeletionUnavailable(APIException):
+    """Billing could not be closed, so the account was kept."""
+
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_detail = (
+        "Your account was not deleted, because its billing could not be closed just "
+        "now. Your plan is unchanged. Please try again in a few minutes."
+    )
+    default_code = "account_deletion_unavailable"
+
+
+_ROWS_STAY = (
+    "Your account was not deleted, because something in it has to be removed first, "
+    "for example an app that is still deployed. Your plan is unchanged."
+)
 
 
 @functools.cache
@@ -76,36 +99,28 @@ def run_account_deletion_hooks(user) -> dict[str, int]:
     return result
 
 
-def close_stripe_customer(user) -> int:
-    """Delete the user's Stripe customer; returns how many were deleted.
+def _delete_stripe_customer(customer_id: str) -> int:
+    """Delete a Stripe customer; returns how many were deleted.
 
-    Deleting a customer at Stripe cancels its subscriptions immediately and
-    removes its saved cards. Stripe keeps its own record of past payments.
-    The local rows are brought in line straight away, so an account whose
-    deletion fails after this step is a free account with no customer (one is
-    made again when it next needs one), not a paid one pointing at a customer
-    that is gone.
+    That cancels its subscriptions immediately and removes its saved cards.
+    Stripe keeps its own record of past payments.
     """
-    account = Account.objects.filter(user_owner=user).exclude(customer_id="").first()
-    if account is None or not stripe_is_configured():
+    if not customer_id or not stripe_is_configured():
         return 0
     try:
-        stripe.Customer.delete(account.customer_id)
+        stripe.Customer.delete(customer_id)
     except stripe.error.InvalidRequestError as exc:
         # Already gone at Stripe (an earlier attempt got this far): done.
         if exc.code != "resource_missing":
             raise
-    subscription = Subscription.objects.filter(account=account).first()
-    if (
-        subscription is not None
-        and subscription.is_stripe_billed
-        and subscription.is_active()
-    ):
-        subscription.expiration_date = timezone.now()
-        subscription.save(update_fields=["expiration_date"])
-    account.customer_id = ""
-    account.save(update_fields=["customer_id"])
     return 1
+
+
+def _delete_rows(user_id: int) -> None:
+    """Delete the account's rows and have the database check everything that
+    refers to them now: some references are otherwise checked only at commit."""
+    get_user_model().objects.get(pk=user_id).delete()
+    connection.check_constraints()
 
 
 def delete_account(user) -> dict[str, int]:
@@ -115,8 +130,18 @@ def delete_account(user) -> dict[str, int]:
     if reasons:
         raise AccountDeletionBlocked(detail=" ".join(reasons))
     result = run_account_deletion_hooks(user)
-    result["stripe_customers_deleted"] = close_stripe_customer(user)
     user_id = user.pk
-    user.delete()
+    try:
+        with transaction.atomic():
+            account = Account.objects.filter(user_owner=user).first()
+            customer_id = account.customer_id if account else ""
+            _delete_rows(user_id)
+            result["stripe_customers_deleted"] = _delete_stripe_customer(customer_id)
+    except (ProtectedError, RestrictedError, IntegrityError) as exc:
+        logger.exception("account_deletion_rows_stay", user_id=user_id)
+        raise AccountDeletionBlocked(detail=_ROWS_STAY) from exc
+    except stripe.error.StripeError as exc:
+        logger.exception("account_deletion_stripe_failed", user_id=user_id)
+        raise AccountDeletionUnavailable from exc
     logger.info("account_deleted", user_id=user_id, **result)
     return result
