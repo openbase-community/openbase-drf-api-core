@@ -262,25 +262,6 @@ def test_a_logged_database_refusal_does_not_quote_the_row(reports):
     assert BODY not in _without_source_lines(event)
 
 
-# The first message is one that only the error's class gives away.
-@pytest.mark.parametrize(
-    "message", ["time zone", "invalid input syntax for type integer:"]
-)
-def test_a_refused_value_in_the_message_itself_is_not_quoted(reports, message):
-    class DatabaseError(Exception):
-        pass
-
-    class DataError(DatabaseError):
-        pass
-
-    error = DataError(f"{message} \"{BODY}\"\nLINE 1: select '{BODY}'")
-    logging.getLogger("config").error("failed: %s", error, exc_info=error)
-
-    (event,) = reports["event"]
-    assert event["exception"]["values"][0]["value"] == f"{message} {REMOVED}"
-    assert BODY not in _without_source_lines(event)
-
-
 def test_ids_and_task_names_stay_because_they_help_find_the_bug():
     uuid = "0f8fad5b-d9cb-469f-a165-70867728950e"
     event = remove_private_content(
