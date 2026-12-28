@@ -150,7 +150,8 @@ def filter_expected_sentry_events(event, hint):
 
 def prepare_error_report(event, hint):
     event = filter_expected_sentry_events(event, hint)
-    return event and remove_user_content(event)
+    _, error, _ = hint.get("exc_info") or (None, None, None)
+    return event and remove_user_content(event, error)
 
 
 def prepare_trace_report(event, hint):
