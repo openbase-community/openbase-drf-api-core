@@ -4,32 +4,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
-import sentry_sdk
 from asgiref.sync import iscoroutinefunction
 from django.utils.decorators import sync_and_async_middleware
-
-from config.sentry_privacy import remove_private_content
-
-
-def init_sentry(*, dsn, environment=None, traces_sample_rate=0.0, **options):
-    """Start error reporting. Everything about what a report may hold is here,
-    so a test that passes its own ``transport`` sees production's reports.
-
-    A report keeps the request, and ``before_send`` removes the credentials in
-    it (``config.sentry_privacy``). Local variables are excluded because
-    application frames can contain short-lived credentials (for example,
-    workspace provisioning bundles). ``send_default_pii`` stays at the SDK
-    default (False).
-    """
-    sentry_sdk.init(
-        dsn=dsn,
-        environment=environment,
-        include_local_variables=False,
-        before_send=prepare_error_report,
-        before_send_transaction=prepare_trace_report,
-        traces_sample_rate=traces_sample_rate,
-        **options,
-    )
 
 
 @dataclass
@@ -145,15 +121,6 @@ def filter_expected_sentry_events(event, hint):
     if is_expected_client_disconnect_event(event, hint):
         return None
     return filter_expected_websocket_disconnects(event, hint)
-
-
-def prepare_error_report(event, hint):
-    event = filter_expected_sentry_events(event, hint)
-    return event and remove_private_content(event)
-
-
-def prepare_trace_report(event, hint):
-    return remove_private_content(event)
 
 
 WEBSOCKET_KEEPALIVE_TIMEOUT = "keepalive ping timeout"
