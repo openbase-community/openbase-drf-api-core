@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pytest
 from allauth.account.models import EmailAddress
+from allauth.socialaccount.models import SocialAccount
 from allauth.usersessions.models import UserSession
 from django.conf import settings
 from django.contrib.admin.models import ADDITION, CHANGE, LogEntry
@@ -90,6 +91,18 @@ def test_a_deleted_accounts_sessions_go_and_other_peoples_stay():
     delete_account(user)
 
     assert not any(f"'{EMAIL}'" in session for session in emails_in_sessions())
+    assert UserSession.objects.get().user == other
+    assert Session.objects.count() == 1
+
+
+def test_an_account_whose_number_is_the_deleted_ones_at_github_stays_signed_in():
+    user = account(EMAIL)
+    other = account("joann@example.com")
+    SocialAccount.objects.create(user=user, provider="github", uid=str(other.pk))
+    sign_in(other.email)
+
+    delete_account(user)
+
     assert UserSession.objects.get().user == other
     assert Session.objects.count() == 1
 

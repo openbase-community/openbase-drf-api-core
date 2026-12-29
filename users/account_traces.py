@@ -1,20 +1,25 @@
 """What names a deleted account in rows that do not belong to it.
 
 Rows that point at the user go with the user row. Two kinds only mention them:
-a session holds the email address its sign-in was made with, in a column
-nothing can point from, and the admin's log keeps the name of every object a
+a session holds the email address or the number at Google its sign-in was made
+with, in a column nothing can point from, and the admin's log keeps the name of every object a
 member of staff changed, which for a user is the email address.
 """
 
 import re
 from importlib import import_module
+from typing import TYPE_CHECKING
 
-from allauth.usersessions.models import UserSession
+from allauth.account.models import EmailAddress
+from allauth.socialaccount.models import SocialAccount
 from django.conf import settings
 from django.contrib.admin.models import LogEntry
-from django.contrib.auth import get_user_model
+from django.contrib.auth import SESSION_KEY, get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.db.models import Q
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 REMOVED = "(deleted account)"
 _EMAIL_ADDRESS = re.compile(r"[\w.+'-]+@[\w-]+(?:\.[\w-]+)+")
@@ -51,11 +56,49 @@ def remove_deleted_addresses(entry: LogEntry) -> None:
 
 
 def _end_sessions(user) -> None:
-    store = import_module(settings.SESSION_ENGINE).SessionStore()
-    for key in UserSession.objects.filter(user=user).values_list(
-        "session_key", flat=True
-    ):
-        store.delete(key)
+    """Delete every session that is the account's or names it.
+
+    Its own are not all there is: a sign-in that was begun and never finished is
+    nobody's, and holds the address or the number at Google it was begun with. So
+    each session still valid is read, once the expired ones are gone.
+    """
+    emails = {user.email.lower()} | {
+        email.lower()
+        for email in EmailAddress.objects.filter(user=user).values_list(
+            "email", flat=True
+        )
+    }
+    uids = set(SocialAccount.objects.filter(user=user).values_list("uid", flat=True))
+    session_model = import_module(
+        settings.SESSION_ENGINE
+    ).SessionStore.get_model_class()
+    named = []
+    for session in session_model.objects.iterator():
+        data = session.get_decoded()
+        # Taken out: another account's number may be equal to this one's at GitHub.
+        if data.pop(SESSION_KEY, None) == str(user.pk) or any(
+            text in uids or _names(text, emails) for text in _texts(data)
+        ):
+            named.append(session.pk)
+    session_model.objects.filter(pk__in=named).delete()
+
+
+def _texts(value) -> Iterator[str]:
+    """Every text in a session, however deep."""
+    if isinstance(value, dict):
+        for item in value.values():
+            yield from _texts(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _texts(item)
+    elif isinstance(value, str):
+        yield value
+
+
+def _names(text: str, emails: set[str]) -> bool:
+    return "@" in text and any(
+        address.lower() in emails for address in _EMAIL_ADDRESS.findall(text)
+    )
 
 
 def _object_exists(entry: LogEntry) -> bool:
