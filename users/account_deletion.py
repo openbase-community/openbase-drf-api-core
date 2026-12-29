@@ -11,6 +11,11 @@ and cannot be undone. The rows are deleted and the database confirms that they
 can go, then the customer is deleted, and only then are the rows committed. So
 an account that stays keeps its plan, whichever of the two fails.
 
+The user is deleted through the ORM, so an app's ``pre_delete`` and
+``post_delete`` receivers run. They run inside that transaction and before
+Stripe is asked, which may still undo it: what a receiver does outside the
+database belongs in ``transaction.on_commit``.
+
 api-core must stay reusable across projects, so it cannot import consuming
 apps to remove their resources. App packages contribute through two
 entry-point groups:

@@ -58,6 +58,13 @@ def test_the_list_of_users_offers_no_way_to_delete(admin_pages, customer):
     assert User.objects.filter(pk=customer.pk).exists()
 
 
+def test_code_can_still_delete_a_user(customer):
+    """The admin alone is closed: apps delete users of their own in code."""
+    customer.delete()
+
+    assert not User.objects.filter(email=EMAIL).exists()
+
+
 def test_a_user_can_still_be_made_and_changed(admin_pages, customer):
     change = reverse("admin:users_user_change", args=[customer.pk])
     assert admin_pages.get(reverse("admin:users_user_add")).status_code == 200

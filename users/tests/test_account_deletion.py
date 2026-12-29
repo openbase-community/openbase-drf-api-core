@@ -13,14 +13,19 @@ import pytest
 import stripe
 from django.contrib.auth import get_user_model
 from django.core.management import CommandError, call_command
-from django.db import connection, models
+from django.db import connection, models, transaction
+from django.db.models.signals import pre_delete
 from django.utils import timezone
 from rest_framework.test import APIClient, APIRequestFactory
 
 from payment.models import Account, Subscription
 from payment.views import StripeWebhookView
 from users import account_deletion
-from users.account_deletion import AccountDeletionBlocked, delete_account
+from users.account_deletion import (
+    AccountDeletionBlocked,
+    AccountDeletionUnavailable,
+    delete_account,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -180,6 +185,62 @@ def test_stripe_is_left_alone_where_it_is_not_configured(
     delete_customer.assert_not_called()
     assert removed == {"stripe_customers_deleted": 0}
     assert not User.objects.filter(pk=user.pk).exists()
+
+
+@pytest.fixture
+def leaving_app():
+    """An app that cleans up after a user when Django says the row goes: it
+    changes a row of its own at once, and its storage once that is committed."""
+    seen = SimpleNamespace(users=[], cleared=[])
+    kept = Account.objects.get(
+        user_owner=User.objects.create_user(email="k@example.com")
+    )
+
+    def clean_up(sender, instance, **_kwargs):
+        assert User.objects.filter(pk=instance.pk).exists()
+        seen.users.append(instance.pk)
+        Account.objects.filter(pk=kept.pk).update(customer_id="changed by the app")
+        transaction.on_commit(lambda pk=instance.pk: seen.cleared.append(pk))
+
+    def app_row_changed():
+        kept.refresh_from_db()
+        return kept.customer_id == "changed by the app"
+
+    seen.app_row_changed = app_row_changed
+    pre_delete.connect(clean_up, sender=User)
+    yield seen
+    pre_delete.disconnect(clean_up, sender=User)
+
+
+def test_an_apps_pre_delete_receiver_is_called(
+    user, app_entry_points, leaving_app, django_capture_on_commit_callbacks
+):
+    user_id = user.pk
+    with (
+        django_capture_on_commit_callbacks(execute=True),
+        patch(STRIPE_DELETE),
+    ):
+        delete_account(user)
+
+    assert leaving_app.users == [user_id]
+    assert leaving_app.app_row_changed()
+    assert leaving_app.cleared == [user_id]
+
+
+def test_what_a_receiver_did_is_undone_when_stripe_keeps_the_account(
+    user, app_entry_points, leaving_app, django_capture_on_commit_callbacks
+):
+    refused = stripe.error.APIConnectionError("Stripe does not answer")
+    with (
+        django_capture_on_commit_callbacks(execute=True),
+        patch(STRIPE_DELETE, side_effect=refused),
+        pytest.raises(AccountDeletionUnavailable),
+    ):
+        delete_account(user)
+
+    assert leaving_app.users == [user.pk]
+    assert not leaving_app.app_row_changed()
+    assert leaving_app.cleared == []
 
 
 def protect_the_account_row(monkeypatch):
