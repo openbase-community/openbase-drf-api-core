@@ -340,6 +340,7 @@ def test_the_operator_command_only_reports_without_confirmation(user, app_entry_
         "user_id": user.pk,
         "deleted": False,
         "blockers": ["Delete your apps first."],
+        "objections": {},
     }
     delete_customer.assert_not_called()
     assert User.objects.filter(pk=user.pk).exists()
@@ -357,6 +358,7 @@ def test_the_operator_command_deletes_when_the_address_is_given_twice(
         "email": "leaving@example.com",
         "user_id": user.pk,
         "deleted": True,
+        "objections": {},
         "removed": {"servers_removed": 1, "stripe_customers_deleted": 1},
     }
     assert not User.objects.filter(pk=user.pk).exists()

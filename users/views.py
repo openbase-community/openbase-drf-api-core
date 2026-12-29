@@ -96,7 +96,15 @@ class DeleteUserView(APIView):
     @extend_schema(
         request=inline_serializer(
             name="DeleteUserRequest",
-            fields={"confirm": drf_serializers.CharField()},
+            fields={
+                "confirm": drf_serializers.CharField(),
+                "accept_objections": drf_serializers.ListField(
+                    child=drf_serializers.CharField(),
+                    required=False,
+                    help_text="The objections of the 409 answer, word for word, "
+                    "once the owner has agreed to them.",
+                ),
+            },
         ),
         responses=inline_serializer(
             name="DeleteUserResponse",
@@ -109,5 +117,9 @@ class DeleteUserView(APIView):
         if not confirm or confirm != "yes":
             msg = "Key 'confirm' is required. Must be set to 'yes'"
             raise ValidationError(msg)
-        delete_account(request.user)
+        accepted = payload.get("accept_objections", [])
+        if not isinstance(accepted, list):
+            msg = "Key 'accept_objections' must be a list of the objections."
+            raise ValidationError(msg)
+        delete_account(request.user, accepted=accepted)
         return Response({"message": "Account deleted successfully."})

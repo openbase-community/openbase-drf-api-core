@@ -2,15 +2,23 @@
 
 Someone who cannot sign in (or would rather write) asks by email; an operator
 confirms the request with them and runs this. It is the same deletion the
-``users/me/delete/`` endpoint performs, blockers included.
+``users/me/delete/`` endpoint performs, blockers and objections included. An
+objection, such as money left in an app, can be overridden here; who did it is
+on record in the admin's log. A blocker cannot.
 """
 
 import json
 
+from django.contrib.admin.models import DELETION, LogEntry
 from django.contrib.auth import get_user_model
+from django.contrib.contenttypes.models import ContentType
 from django.core.management import BaseCommand, CommandError
 
-from users.account_deletion import account_deletion_blockers, delete_account
+from users.account_deletion import (
+    account_deletion_blockers,
+    account_deletion_objections,
+    delete_account,
+)
 from users.field_test_accounts import normalize_email
 
 
@@ -28,8 +36,19 @@ class Command(BaseCommand):
             metavar="EMAIL",
             help=(
                 "The same address again. Without it nothing is deleted: the "
-                "command reports the account it found and what blocks deletion."
+                "command reports the account it found, what blocks deletion and "
+                "what each app objects."
             ),
+        )
+        parser.add_argument(
+            "--despite-objections",
+            action="store_true",
+            help="Delete although an app objects. Needs --by.",
+        )
+        parser.add_argument(
+            "--by",
+            metavar="STAFF_EMAIL",
+            help="The member of staff who decided it, for the record.",
         )
 
     def handle(self, *args, **options):
@@ -53,6 +72,7 @@ class Command(BaseCommand):
                         "user_id": user.id,
                         "deleted": False,
                         "blockers": account_deletion_blockers(user),
+                        "objections": account_deletion_objections(user),
                     }
                 )
             )
@@ -62,14 +82,44 @@ class Command(BaseCommand):
             raise CommandError(msg)
 
         user_id = user.id
-        removed = delete_account(user)
+        objections = account_deletion_objections(user)
+        accepted = self._accept(user, objections, options)
+        removed = delete_account(user, accepted=accepted)
         self.stdout.write(
             json.dumps(
                 {
                     "email": email,
                     "user_id": user_id,
                     "deleted": True,
+                    "objections": objections,
                     "removed": removed,
                 }
             )
         )
+
+    def _accept(self, user, objections: dict[str, list[str]], options) -> list[str]:
+        """The objections to go ahead despite, on record before anything goes."""
+        said = [f"{app}: {text}" for app, texts in objections.items() for text in texts]
+        if not said:
+            return []
+        if not options["despite_objections"]:
+            msg = (
+                f"An app objects. No changes were made.\n  {'\n  '.join(said)}\n"
+                "To delete the account all the same, add: "
+                "--despite-objections --by STAFF_EMAIL"
+            )
+            raise CommandError(msg)
+        by = normalize_email(options["by"] or "")
+        staff = get_user_model().objects.filter(email__iexact=by, is_staff=True).first()
+        if staff is None:
+            msg = "--by has to name a member of staff. No changes were made."
+            raise CommandError(msg)
+        LogEntry.objects.create(
+            user=staff,
+            content_type=ContentType.objects.get_for_model(user),
+            object_id=str(user.pk),
+            object_repr=f"Account {user.pk}",
+            action_flag=DELETION,
+            change_message=f"Deletion ordered despite: {' | '.join(said)}",
+        )
+        return [text for texts in objections.values() for text in texts]
