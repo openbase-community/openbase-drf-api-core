@@ -1,5 +1,6 @@
 """Rows that only mention a deleted account do not go on naming it."""
 
+from datetime import timedelta
 from importlib import import_module
 from unittest.mock import patch
 
@@ -12,9 +13,12 @@ from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.contrib.sessions.models import Session
 from django.contrib.sites.models import Site
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 from rest_framework.test import APIClient
 
-from users import account_deletion
+from users import account_deletion, expired_sessions
 from users.account_deletion import AccountDeletionBlocked, delete_account
 from users.account_traces import (
     REMOVED,
@@ -88,6 +92,43 @@ def test_a_deleted_accounts_sessions_go_and_other_peoples_stay():
     assert not any(f"'{EMAIL}'" in session for session in emails_in_sessions())
     assert UserSession.objects.get().user == other
     assert Session.objects.count() == 1
+
+
+def test_an_expired_session_goes_though_its_account_is_no_longer_on_record():
+    user = account(EMAIL)
+    other = account("joann@example.com")
+    sign_in(EMAIL)
+    Session.objects.update(expire_date=timezone.now() - timedelta(minutes=1))
+    expired = Session.objects.get().session_key
+    # Signing in again makes the library forget the expired one, not delete it.
+    for email in (EMAIL, other.email):
+        sign_in(email)
+    assert not UserSession.objects.filter(session_key=expired).exists()
+    assert Session.objects.filter(session_key=expired).exists()
+
+    delete_account(user)
+
+    assert UserSession.objects.get().user == other
+    assert Session.objects.count() == 1
+
+
+def test_expired_sessions_are_deleted_in_portions_and_live_ones_stay():
+    now = timezone.now()
+    for number in range(5):
+        Session.objects.create(
+            session_key=f"expired{number}", expire_date=now - timedelta(minutes=1)
+        )
+    Session.objects.create(session_key="live", expire_date=now + timedelta(hours=1))
+
+    with (
+        patch.object(expired_sessions, "PORTION", 2),
+        CaptureQueriesContext(connection) as queries,
+    ):
+        assert expired_sessions.delete_expired_sessions() == 5
+
+    deletions = [q for q in queries if q["sql"].startswith("DELETE")]
+    assert len(deletions) == 3
+    assert Session.objects.get().session_key == "live"
 
 
 def test_the_admins_log_forgets_the_address_and_nothing_else():

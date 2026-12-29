@@ -45,6 +45,7 @@ from rest_framework.exceptions import APIException
 
 from payment.models import Account
 from users.account_traces import forget_account_traces
+from users.expired_sessions import delete_expired_sessions
 from users.models import stripe_is_configured
 
 logger = structlog.get_logger(__name__)
@@ -133,6 +134,9 @@ def delete_account(user) -> dict[str, int]:
     if reasons:
         raise AccountDeletionBlocked(detail=" ".join(reasons))
     result = run_account_deletion_hooks(user)
+    # Which account an expired session was of is no longer on record once that
+    # account has signed in again, so they all go.
+    delete_expired_sessions()
     user_id = user.pk
     try:
         with transaction.atomic():
