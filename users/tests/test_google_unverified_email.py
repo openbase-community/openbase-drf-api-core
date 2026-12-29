@@ -14,12 +14,14 @@ from allauth.socialaccount.models import SocialAccount, SocialApp
 from allauth.socialaccount.providers.google import views as google_views
 from allauth.socialaccount.providers.oauth2.client import OAuth2Client
 from django.contrib.auth import get_user_model
+from django.contrib.sessions.models import Session
 from django.contrib.sites.models import Site
 from django.core import mail
 from django.test import Client
 
 from config.email_verification import user_has_verified_email
 from sites.models import SiteAttributes
+from users import account_deletion
 
 pytestmark = pytest.mark.django_db
 
@@ -214,3 +216,41 @@ def test_a_linked_account_with_an_unproven_address_is_asked_to_prove_it(sign_in)
 
     assert user is None and not user_has_verified_email(owner)
     assert [each.to for each in mail.outbox] == [[ADDRESS]]
+
+
+def in_sessions(text: str) -> int:
+    return sum(text in str(row.get_decoded()) for row in Session.objects.all())
+
+
+@pytest.fixture
+def deletes_accounts(settings, monkeypatch):
+    settings.STRIPE_SECRET_KEY = ""
+    monkeypatch.setattr(account_deletion, "_load_entry_points", lambda _group: ())
+
+
+def test_the_google_account_number_goes_with_the_account(sign_in, deletes_accounts):
+    _, user = sign_in(CLAIMS["verified"])
+    _, other = sign_in(CLAIMS["verified"], sub="google-11", email="other@example.com")
+    assert in_sessions("'google-1'") == 1
+
+    account_deletion.delete_account(user)
+
+    assert in_sessions("'google-1'") == in_sessions(ADDRESS) == 0
+    assert in_sessions("'google-11'") == 1
+    assert get_user_model().objects.get() == other
+
+
+def test_a_sign_in_that_was_never_finished_goes_with_the_account_of_that_address(
+    sign_in, deletes_accounts
+):
+    """Google vouches for an address that an account holds without proof and with
+    another social account: neither joined nor signed in, and the session, which is
+    nobody's, keeps the address."""
+    holder = account(verified=False, linked_as="google-2")
+    _, user = sign_in(CLAIMS["verified"])
+    assert user is None
+    assert in_sessions(ADDRESS) == 1
+
+    account_deletion.delete_account(holder)
+
+    assert in_sessions(ADDRESS) == in_sessions("'google-1'") == 0

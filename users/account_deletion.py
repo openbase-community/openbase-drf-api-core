@@ -11,6 +11,11 @@ and cannot be undone. The rows are deleted and the database confirms that they
 can go, then the customer is deleted, and only then are the rows committed. So
 an account that stays keeps its plan, whichever of the two fails.
 
+The user is deleted through the ORM, so an app's ``pre_delete`` and
+``post_delete`` receivers run. They run inside that transaction and before
+Stripe is asked, which may still undo it: what a receiver does outside the
+database belongs in ``transaction.on_commit``.
+
 api-core must stay reusable across projects, so it cannot import consuming
 apps to remove their resources. App packages contribute through two
 entry-point groups:
@@ -44,6 +49,8 @@ from rest_framework import status
 from rest_framework.exceptions import APIException
 
 from payment.models import Account
+from users.account_traces import forget_account_traces
+from users.expired_sessions import delete_expired_sessions
 from users.models import stripe_is_configured
 
 logger = structlog.get_logger(__name__)
@@ -119,7 +126,9 @@ def _delete_stripe_customer(customer_id: str) -> int:
 def _delete_rows(user_id: int) -> None:
     """Delete the account's rows and have the database check everything that
     refers to them now: some references are otherwise checked only at commit."""
-    get_user_model().objects.get(pk=user_id).delete()
+    user = get_user_model().objects.get(pk=user_id)
+    forget_account_traces(user)
+    user.delete()
     connection.check_constraints()
 
 
@@ -130,6 +139,9 @@ def delete_account(user) -> dict[str, int]:
     if reasons:
         raise AccountDeletionBlocked(detail=" ".join(reasons))
     result = run_account_deletion_hooks(user)
+    # Which account an expired session was of is no longer on record once that
+    # account has signed in again, so they all go.
+    delete_expired_sessions()
     user_id = user.pk
     try:
         with transaction.atomic():

@@ -10,4 +10,5 @@ class ContactSubmission(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
-        return self.email
+        # Not the address: the admin's log keeps this after the message is gone.
+        return f"Contact message {self.pk}"
